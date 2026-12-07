@@ -78,3 +78,31 @@ def test_sanitize_file_name_removes_paths_and_hidden_prefixes() -> None:
     assert sanitize_file_name(".hidden") == "hidden"
     with pytest.raises(ValueError):
         sanitize_file_name("..")
+
+
+def test_sanitize_rejects_dots_and_whitespace_only_results() -> None:
+    for probe in ("...", ". .", ".. ..", "   ", ". . .", "  .  .  "):
+        with pytest.raises(ValueError):
+            sanitize_file_name(probe)
+
+
+def test_sanitize_trims_whitespace_then_dots_then_accepts() -> None:
+    assert sanitize_file_name("  ..name..  ") == "name"
+    assert sanitize_file_name("normal.txt") == "normal.txt"
+    assert sanitize_file_name(".hidden") == "hidden"
+
+
+def test_sanitize_keeps_dots_and_spaces_inside_real_text() -> None:
+    assert sanitize_file_name("a . b") == "a . b"
+    assert sanitize_file_name("file . name.txt") == "file . name.txt"
+
+
+def test_local_file_source_rejects_unreadable_file(tmp_path) -> None:
+    path = tmp_path / "secret.txt"
+    path.write_text("secret", encoding="utf-8")
+    path.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            LocalFileSource(path)
+    finally:
+        path.chmod(0o644)

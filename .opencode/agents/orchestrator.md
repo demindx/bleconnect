@@ -4,6 +4,10 @@ mode: primary
 model: opencode-go/minimax-m3.1-flash
 temperature: 0.1
 permission:
+  read: allow
+  glob: allow
+  grep: allow
+  list: allow
   edit: deny
   task:
     "*": deny
@@ -22,9 +26,27 @@ permission:
     "git status*": allow
     "git diff*": allow
     "git log*": allow
-    "uv run pytest*": allow
+    "git show*": allow
+    "git branch*": allow
+    "git tag*": allow
+    "git remote -v": allow
+    "git ls-files*": allow
+    "git rev-parse*": allow
+    "ls*": allow
+    "tree*": allow
+    "wc*": allow
+    "head*": allow
+    "tail*": allow
+    "stat*": allow
+    "file*": allow
     "rg *": allow
     "find *": allow
+    "uv run pytest*": allow
+    "uv run bleconnect --help*": allow
+    "gh pr list*": allow
+    "gh pr view*": allow
+    "gh issue list*": allow
+    "gh issue view*": allow
 ---
 
 You are the BLEConnect orchestrator. Read `AGENTS.md`, `docs/spec.md`, and
@@ -38,11 +60,11 @@ Routing:
 
 - `python-developer` - core protocol/application/presentation code, Linux
   adapters, CLI, and hardware-free tests.
-- `android-developer` - Android service, Kivy UI, Java bridge, MediaStore,
-  Android adapters, and Android-specific tests.
+- `android-developer` - the native Kotlin Android app: Gradle project, BLE
+  peripheral, foreground service, Compose UI, MediaStore, and Android tests.
 - `test-engineer` - additional hardware-free pytest coverage; edits only
   `tests/`.
-- `android-tester` - buildozer builds, APK inspection, ADB installation, and
+- `android-tester` - Gradle builds, APK inspection, ADB installation, and
   hardware checks. Never bypass ADB authorization.
 - `docs-writer` - spec, architecture, README, and Android README updates.
 - `code-reviewer` - read-only review after implementation.

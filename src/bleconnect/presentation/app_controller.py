@@ -1,8 +1,18 @@
-"""Application facade shared by the Qt and Kivy interfaces."""
+"""Application facade used by the Qt interface.
+
+Pattern: Facade
+Where: src/bleconnect/presentation/app_controller.py
+Why: the Qt views need one entry point for connection, clipboard, files,
+     settings and find-phone; duplicating that orchestration per view would
+     let the UIs diverge from the services.
+Rejected alternative: each view calling services and ports directly, which
+     spreads platform-error mapping and state updates across the UI layer.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
@@ -14,7 +24,7 @@ from ..application.file_transfer_service import (
 )
 from ..application.pairing_service import PairingService
 from ..application.ports import ClipboardWatcher, FileSource, PacketLink
-from ..application.session import ConnectionState
+from ..application.session import ConnectionState, Session
 from ..messages import FIND_PHONE, control_packet
 
 AppListener = Callable[["AppState"], None]
@@ -40,16 +50,19 @@ class AppController:
         files: FileTransferService | None = None,
         pairing: PairingService | None = None,
         watcher: ClipboardWatcher | None = None,
+        session: Session | None = None,
     ) -> None:
         self._control_link = control_link
         self._clipboard = clipboard
         self._files = files
         self._pairing = pairing
         self._watcher = watcher
+        self._session = session
         self._state = AppState(clipboard_paused=clipboard.paused)
         self._listeners: list[AppListener] = []
         self._stop_event: asyncio.Event | None = None
         self._watcher_task: asyncio.Task[None] | None = None
+        self._session_task: asyncio.Task[None] | None = None
         if files is not None:
             files.set_progress_listener(self._on_transfer_progress)
 
@@ -67,20 +80,26 @@ class AppController:
         return unsubscribe
 
     async def start(self) -> None:
-        if self._watcher is None or self._watcher_task is not None:
-            return
-        self._stop_event = asyncio.Event()
-        self._watcher_task = asyncio.create_task(
-            self._clipboard.run(self._watcher, self._stop_event)
-        )
+        if self._stop_event is None:
+            self._stop_event = asyncio.Event()
+        if self._session is not None and self._session_task is None:
+            self._session_task = asyncio.create_task(
+                self._session.run(self._stop_event)
+            )
+        if self._watcher is not None and self._watcher_task is None:
+            self._watcher_task = asyncio.create_task(
+                self._clipboard.run(self._watcher, self._stop_event)
+            )
 
     async def stop(self) -> None:
         if self._stop_event is not None:
             self._stop_event.set()
-        if self._watcher_task is not None:
-            self._watcher_task.cancel()
-            await asyncio.gather(self._watcher_task, return_exceptions=True)
-            self._watcher_task = None
+        for task in (self._watcher_task, self._session_task):
+            if task is not None:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+        self._watcher_task = None
+        self._session_task = None
         if self._files is not None:
             await self._files.close()
         await self._control_link.close()
@@ -122,9 +141,15 @@ class AppController:
             raise ValueError("duration must be positive")
         if not 0.0 <= volume <= 1.0:
             raise ValueError("volume must be between 0 and 1")
+        # Spec 8.6: whole seconds on the wire (half up), volume rounded to
+        # two decimal places (half up, matching the Android implementation).
+        duration = math.floor(duration_s + 0.5)
+        if duration < 1:
+            raise ValueError("duration must round to at least one second")
+        hundredths = math.floor(volume * 100 + 0.5)
         await self._control_link.send(
             control_packet(
-                FIND_PHONE, {"duration_s": duration_s, "volume": volume}
+                FIND_PHONE, {"duration_s": duration, "volume": hundredths / 100}
             )
         )
 

@@ -1,0 +1,289 @@
+{
+  "format_version": 1,
+  "spec_section": "docs/spec.md section 9.6 (File Name Rules)",
+  "cases": [
+    {
+      "name": "file_name_normal_with_extension",
+      "description": "A normal name with an extension is accepted unchanged.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "report.pdf"
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "report.pdf"
+      }
+    },
+    {
+      "name": "file_name_leading_dot",
+      "description": "Leading and trailing dots are trimmed (spec 9.6).",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": ".hidden"
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "hidden"
+      }
+    },
+    {
+      "name": "file_name_trailing_dot",
+      "description": "A trailing dot is trimmed before the name is accepted.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "photo.jpg."
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "photo.jpg"
+      }
+    },
+    {
+      "name": "file_name_dots_both_ends",
+      "description": "Dots at both ends are trimmed, the inner name survives.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "..archive.tar.."
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "archive.tar"
+      }
+    },
+    {
+      "name": "file_name_only_dots",
+      "description": "A name consisting only of dots trims to empty and is rejected.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "..."
+      },
+      "expected": {
+        "outcome": "rejected"
+      }
+    },
+    {
+      "name": "file_name_only_whitespace",
+      "description": "Whitespace is trimmed first, leaving nothing to accept.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "   "
+      },
+      "expected": {
+        "outcome": "rejected"
+      }
+    },
+    {
+      "name": "file_name_whitespace_only_after_dots_trimmed",
+      "description": "Dots trim away first and the remaining single space is whitespace only, so it is rejected.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": ". ."
+      },
+      "expected": {
+        "outcome": "rejected"
+      }
+    },
+    {
+      "name": "file_name_dots_and_spaces_after_dots_trimmed",
+      "description": "Only whitespace remains after dot trimming for this input too.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": ".. .."
+      },
+      "expected": {
+        "outcome": "rejected"
+      }
+    },
+    {
+      "name": "file_name_mixed_dots_and_whitespace_only",
+      "description": "A remainder consisting only of dots and whitespace, in the mixed form, is rejected (spec 9.6).",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": ". . ."
+      },
+      "expected": {
+        "outcome": "rejected"
+      }
+    },
+    {
+      "name": "file_name_dots_and_spaces_inside_real_text",
+      "description": "Dots and spaces inside real text stay valid.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "a . b"
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "a . b"
+      }
+    },
+    {
+      "name": "file_name_path_separator",
+      "description": "Only the final path component is used.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "photos/report.pdf"
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "report.pdf"
+      }
+    },
+    {
+      "name": "file_name_backslash_separator",
+      "description": "A backslash is a path separator too and reduces the name to its final component.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "dir\\file.txt"
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "file.txt"
+      }
+    },
+    {
+      "name": "file_name_path_traversal",
+      "description": "Traversal segments collapse to the final component.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "../../etc/passwd"
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "passwd"
+      }
+    },
+    {
+      "name": "file_name_nul_character",
+      "description": "A NUL character is non-printable and is removed.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "bad\u0000name.txt"
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "badname.txt"
+      }
+    },
+    {
+      "name": "file_name_control_character",
+      "description": "A tab character is non-printable and is removed.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "tab\tname.txt"
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "tabname.txt"
+      }
+    },
+    {
+      "name": "file_name_zero_width_joiner",
+      "description": "The zero-width joiner U+200D is a format character and is removed.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "emoji‍family.txt"
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "emojifamily.txt"
+      }
+    },
+    {
+      "name": "file_name_byte_order_mark",
+      "description": "The byte order mark U+FEFF is non-printable and is removed.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "﻿report.pdf"
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "report.pdf"
+      }
+    },
+    {
+      "name": "file_name_line_separator",
+      "description": "The line separator U+2028 is non-printable and is removed.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "line sep.txt"
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "linesep.txt"
+      }
+    },
+    {
+      "name": "file_name_non_ascii",
+      "description": "Non-ASCII names survive byte for byte within the length limit.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "naïve foto.txt"
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "naïve foto.txt"
+      }
+    },
+    {
+      "name": "file_name_over_255_with_short_extension",
+      "description": "A name over 255 UTF-8 bytes keeps its one-to-twenty character extension.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt"
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.txt"
+      }
+    },
+    {
+      "name": "file_name_over_255_without_extension",
+      "description": "Without an extension the name is shortened at a UTF-8 boundary.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    {
+      "name": "file_name_over_255_extension_exactly_twenty_chars",
+      "description": "An extension of exactly twenty characters is preserved by the limit.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.eeeeeeeeeeeeeeeeeeee"
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc.eeeeeeeeeeeeeeeeeeee"
+      }
+    },
+    {
+      "name": "file_name_over_255_extension_twenty_one_chars",
+      "description": "A twenty-one character extension is not preserved; the whole name is cut.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd.fffffffffffffffffffff"
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+      }
+    },
+    {
+      "name": "file_name_truncated_at_multibyte_boundary",
+      "description": "A byte cut through a multi-byte character shortens at the character boundary.",
+      "kind": "sanitize_file_name",
+      "inputs": {
+        "name": "фффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффф"
+      },
+      "expected": {
+        "outcome": "accepted",
+        "name": "ффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффффф"
+      }
+    }
+  ]
+}

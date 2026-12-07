@@ -117,11 +117,9 @@ def _parse_packet(header_bytes: bytes, payload: bytes) -> Packet:
     if not isinstance(header, dict):
         raise ProtocolError("header must be a JSON object")
     version = header.get("version")
-    if (
-        not isinstance(version, int)
-        or isinstance(version, bool)
-        or version != PROTOCOL_VERSION
-    ):
+    if not isinstance(version, int) or isinstance(version, bool):
+        raise ProtocolError("header version is not an integer")
+    if version != PROTOCOL_VERSION:
         raise ProtocolError("unsupported protocol version")
 
     packet_type = header.get("type")

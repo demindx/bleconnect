@@ -1,0 +1,4 @@
+# Gradle session state (the `.kotlin/` directory that the Kotlin Gradle
+# plugin writes next to the project). Build output (`build/`) and `.gradle/`
+# are already ignored by the repository root `.gitignore`.
+.kotlin/

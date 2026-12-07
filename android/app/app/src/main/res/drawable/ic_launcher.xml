@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <!-- Rounded background -->
+    <path
+        android:fillColor="#1565C0"
+        android:pathData="M24,2a22,22 0 1,0 0,44a22,22 0 1,0 0,-44z" />
+    <!-- Bluetooth rune, simplified -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M24,10 L24,38 L31,31 L17,17 M24,10 L31,17 L24,24 M24,24 L31,31"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3" />
+</vector>

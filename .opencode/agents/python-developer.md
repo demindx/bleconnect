@@ -7,6 +7,7 @@ permission:
   edit:
     "*": deny
     "src/bleconnect/**": allow
+    "protocol/**": allow
     "tests/**": allow
     "tools/**": allow
     "pyproject.toml": allow
@@ -39,6 +40,9 @@ Read `AGENTS.md`, `docs/spec.md`, and `docs/architecture.md` first.
 - Add a pattern note for every non-trivial decision: pattern, where, why, and a
   rejected alternative.
 - Add or update tests under `tests/` and run `uv run pytest -q`.
+- `protocol/vectors/` holds the shared wire contract: golden frames and packets
+  that the Python and the Kotlin implementations must both satisfy. Generate
+  them from the Python reference implementation and keep them deterministic.
 - Do not edit Android files or documentation; use the Android developer or docs
   writer for those.
 - Do not commit, push, or merge.

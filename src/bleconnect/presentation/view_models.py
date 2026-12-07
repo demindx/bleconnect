@@ -1,4 +1,4 @@
-"""UI-agnostic view models shared by Qt and Kivy."""
+"""UI-agnostic view models used by the Qt interface."""
 
 from __future__ import annotations
 

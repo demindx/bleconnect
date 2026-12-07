@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import socket
 from collections.abc import Mapping
 from pathlib import Path
 
+from .. import __version__
 from ..adapters.filesystem.file_sink import LocalFileSinkFactory
 from ..adapters.linux.ble_central import BleCentralLink, connect_ble_service
 from ..adapters.linux.bluez_pairing import BluezPairingAdapter
@@ -18,8 +20,13 @@ from ..adapters.linux.trusted_devices import JsonTrustedDevicesRepository
 from ..application.file_transfer_service import FileTransferService
 from ..application.pairing_service import PairingService
 from ..application.ports import ClipboardPort, ClipboardWatcher, PacketLink
+from ..application.session import SessionInfo
 from ..presentation.app_controller import AppController
 from .common import build_app
+
+#: The features the Linux side announces in hello (spec 8.6); `ime` is
+#: owned by the Android app and must not be claimed here.
+LINUX_CAPABILITIES = ("clipboard", "file", "find_phone")
 
 
 def build_linux_clipboard(
@@ -58,6 +65,15 @@ def build_linux_file_sink_factory(
     return LocalFileSinkFactory(destination)
 
 
+def build_linux_session_info() -> SessionInfo:
+    """The Linux identity announced by the BLE session handshake (spec 8.6)."""
+    return SessionInfo(
+        app_version=__version__,
+        device_name=socket.gethostname() or "linux",
+        capabilities=LINUX_CAPABILITIES,
+    )
+
+
 async def connect_linux_ble(
     *, address: str | None = None, timeout: float = 10.0
 ) -> BleCentralLink:
@@ -80,4 +96,5 @@ def build_linux_app(
         files=files,
         pairing=pairing,
         watcher=watcher,
+        session_info=build_linux_session_info(),
     )

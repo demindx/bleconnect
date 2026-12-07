@@ -14,15 +14,20 @@ _MIN_FREE_BYTES = 1024 * 1024
 
 
 def sanitize_file_name(name: str) -> str:
-    """Reduce a peer-supplied name to one safe path component."""
+    """Reduce a peer-supplied name to one safe path component (spec 9.6)."""
     if not isinstance(name, str):
         raise ValueError("file name must be a string")
     base = name.replace("\\", "/").rsplit("/", 1)[-1]
     base = "".join(
         character for character in base if character.isprintable()
     ).strip().strip(".")
-    if not base:
-        raise ValueError("file name is empty after sanitization")
+    # After trimming, a remainder of only dots and whitespace (including the
+    # empty remainder and mixed forms such as ". . .") is rejected; dots and
+    # spaces inside real text keep the name valid.
+    if not base or all(
+        character == "." or character.isspace() for character in base
+    ):
+        raise ValueError("file name contains only dots and whitespace")
     return _truncate_name(base)
 
 

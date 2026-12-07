@@ -1,0 +1,48 @@
+package org.bleconnect.app.protocol
+
+// Shared message type names. Mirrors src/bleconnect/messages.py.
+
+const val CLIPBOARD = "clipboard"
+const val HELLO = "hello"
+const val HELLO_ACK = "hello_ack"
+const val PING = "ping"
+const val PONG = "pong"
+const val FIND_PHONE = "find_phone"
+const val FIND_PHONE_STOP = "find_phone_stop"
+const val FILE_INCOMING = "file_incoming"
+const val ERROR = "error"
+
+const val FILE_OFFER = "file_offer"
+const val FILE_ACCEPT = "file_accept"
+const val FILE_REJECT = "file_reject"
+const val FILE_CHUNK = "file_chunk"
+const val FILE_COMPLETE = "file_complete"
+const val FILE_RESULT = "file_result"
+const val FILE_CANCEL = "file_cancel"
+
+/** Message types carried over BLE control frames. */
+val CONTROL_TYPES: Set<String> = setOf(
+    HELLO,
+    HELLO_ACK,
+    PING,
+    PONG,
+    FIND_PHONE,
+    FIND_PHONE_STOP,
+    FILE_INCOMING,
+    ERROR,
+)
+
+/** Message types carried over the RFCOMM link. */
+val FILE_TYPES: Set<String> = setOf(
+    FILE_OFFER,
+    FILE_ACCEPT,
+    FILE_REJECT,
+    FILE_CHUNK,
+    FILE_COMPLETE,
+    FILE_RESULT,
+    FILE_CANCEL,
+)
+
+fun isControl(type: String): Boolean = type in CONTROL_TYPES
+
+fun isFile(type: String): Boolean = type in FILE_TYPES

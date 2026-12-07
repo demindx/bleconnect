@@ -1,0 +1,419 @@
+{
+  "format_version": 1,
+  "transport": "rfcomm",
+  "spec_section": "docs/spec.md section 9 (RFCOMM File Protocol)",
+  "cases": [
+    {
+      "name": "rfcomm_roundtrip_empty_payload",
+      "description": "Control frame with payload length 0 encodes and decodes losslessly (spec 9.2).",
+      "kind": "rfcomm_roundtrip",
+      "inputs": {
+        "packet": {
+          "type": "ping",
+          "body": {},
+          "payload": "hex:",
+          "id": null
+        }
+      },
+      "expected": {
+        "frame": "hex:000000257b2276657273696f6e223a322c2274797065223a2270696e67222c22626f6479223a7b7d7d00000000",
+        "packet": {
+          "type": "ping",
+          "body": {},
+          "payload": "hex:",
+          "id": null
+        }
+      }
+    },
+    {
+      "name": "rfcomm_roundtrip_binary_payload",
+      "description": "file_chunk frame with raw binary payload round-trips byte for byte (spec 9.3).",
+      "kind": "rfcomm_roundtrip",
+      "inputs": {
+        "packet": {
+          "type": "file_chunk",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "offset": 0
+          },
+          "payload": "hex:0001027f80feff",
+          "id": null
+        }
+      },
+      "expected": {
+        "frame": "hex:0000006a7b2276657273696f6e223a322c2274797065223a2266696c655f6368756e6b222c22626f6479223a7b227472616e736665725f6964223a2238653462376331652d366631312d346636652d396633612d316332643365346635613662222c226f6666736574223a307d7d000000070001027f80feff",
+        "packet": {
+          "type": "file_chunk",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "offset": 0
+          },
+          "payload": "hex:0001027f80feff",
+          "id": null
+        }
+      }
+    },
+    {
+      "name": "rfcomm_roundtrip_with_id",
+      "description": "Optional header id field survives encoding and decoding (spec 9.2).",
+      "kind": "rfcomm_roundtrip",
+      "inputs": {
+        "packet": {
+          "type": "file_accept",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "offset": 0
+          },
+          "payload": "hex:",
+          "id": "req-1"
+        }
+      },
+      "expected": {
+        "frame": "hex:000000787b2276657273696f6e223a322c2274797065223a2266696c655f616363657074222c22626f6479223a7b227472616e736665725f6964223a2238653462376331652d366631312d346636652d396633612d316332643365346635613662222c226f6666736574223a307d2c226964223a227265712d31227d00000000",
+        "packet": {
+          "type": "file_accept",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "offset": 0
+          },
+          "payload": "hex:",
+          "id": "req-1"
+        }
+      }
+    },
+    {
+      "name": "rfcomm_zero_header_size",
+      "description": "Header length 0 is rejected (spec 9.2: header length bounds).",
+      "kind": "rfcomm_decode_error",
+      "inputs": {
+        "hex": "hex:0000000000000000"
+      },
+      "expected": {
+        "error": "ProtocolError"
+      }
+    },
+    {
+      "name": "rfcomm_header_over_limit",
+      "description": "Header length 65537 exceeds the 64 KiB limit and is rejected (spec 9.2).",
+      "kind": "rfcomm_decode_error",
+      "inputs": {
+        "hex": "hex:0001000100000000"
+      },
+      "expected": {
+        "error": "ProtocolError"
+      }
+    },
+    {
+      "name": "rfcomm_payload_over_limit",
+      "description": "Payload length 1048577 exceeds the 1 MiB limit and is rejected (spec 9.2).",
+      "kind": "rfcomm_decode_error",
+      "inputs": {
+        "hex": "hex:000000267b2276657273696f6e223a322c2274797065223a226572726f72222c22626f6479223a7b7d7d00100001"
+      },
+      "expected": {
+        "error": "ProtocolError"
+      }
+    },
+    {
+      "name": "rfcomm_trailing_bytes",
+      "description": "Extra bytes after a complete frame are rejected (spec 9.2).",
+      "kind": "rfcomm_decode_error",
+      "inputs": {
+        "hex": "hex:000000257b2276657273696f6e223a322c2274797065223a2270696e67222c22626f6479223a7b7d7d0000000000"
+      },
+      "expected": {
+        "error": "ProtocolError"
+      }
+    },
+    {
+      "name": "rfcomm_file_offer",
+      "description": "Spec 19.3 file_offer: transfer_id, name, size, mime in table order (spec 9.3).",
+      "kind": "rfcomm_roundtrip",
+      "inputs": {
+        "packet": {
+          "type": "file_offer",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "name": "screenshot.png",
+            "size": 245760,
+            "mime": "image/png"
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      },
+      "expected": {
+        "frame": "hex:000000987b2276657273696f6e223a322c2274797065223a2266696c655f6f66666572222c22626f6479223a7b227472616e736665725f6964223a2238653462376331652d366631312d346636652d396633612d316332643365346635613662222c226e616d65223a2273637265656e73686f742e706e67222c2273697a65223a3234353736302c226d696d65223a22696d6167652f706e67227d7d00000000",
+        "packet": {
+          "type": "file_offer",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "name": "screenshot.png",
+            "size": 245760,
+            "mime": "image/png"
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      }
+    },
+    {
+      "name": "rfcomm_file_offer_non_ascii_name",
+      "description": "file_offer with a non-ASCII UTF-8 name and the optional top-level id member (spec 9.2, 9.3).",
+      "kind": "rfcomm_roundtrip",
+      "inputs": {
+        "packet": {
+          "type": "file_offer",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "name": "naïve фото.jpg",
+            "size": 1234567,
+            "mime": "image/jpeg"
+          },
+          "payload": "hex:",
+          "id": "offer-1"
+        }
+      },
+      "expected": {
+        "frame": "hex:000000ae7b2276657273696f6e223a322c2274797065223a2266696c655f6f66666572222c22626f6479223a7b227472616e736665725f6964223a2238653462376331652d366631312d346636652d396633612d316332643365346635613662222c226e616d65223a226e61c3af766520d184d0bed182d0be2e6a7067222c2273697a65223a313233343536372c226d696d65223a22696d6167652f6a706567227d2c226964223a226f666665722d31227d00000000",
+        "packet": {
+          "type": "file_offer",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "name": "naïve фото.jpg",
+            "size": 1234567,
+            "mime": "image/jpeg"
+          },
+          "payload": "hex:",
+          "id": "offer-1"
+        }
+      }
+    },
+    {
+      "name": "rfcomm_file_accept_offset",
+      "description": "file_accept carries transfer_id and offset; offset is 0 in MVP (spec 9.3).",
+      "kind": "rfcomm_roundtrip",
+      "inputs": {
+        "packet": {
+          "type": "file_accept",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "offset": 0
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      },
+      "expected": {
+        "frame": "hex:0000006b7b2276657273696f6e223a322c2274797065223a2266696c655f616363657074222c22626f6479223a7b227472616e736665725f6964223a2238653462376331652d366631312d346636652d396633612d316332643365346635613662222c226f6666736574223a307d7d00000000",
+        "packet": {
+          "type": "file_accept",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "offset": 0
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      }
+    },
+    {
+      "name": "rfcomm_file_reject_reason_code",
+      "description": "file_reject reason carries a section 14 code, never free text (spec 9.3, 14).",
+      "kind": "rfcomm_roundtrip",
+      "inputs": {
+        "packet": {
+          "type": "file_reject",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "reason": "invalid_name"
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      },
+      "expected": {
+        "frame": "hex:000000787b2276657273696f6e223a322c2274797065223a2266696c655f72656a656374222c22626f6479223a7b227472616e736665725f6964223a2238653462376331652d366631312d346636652d396633612d316332643365346635613662222c22726561736f6e223a22696e76616c69645f6e616d65227d7d00000000",
+        "packet": {
+          "type": "file_reject",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "reason": "invalid_name"
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      }
+    },
+    {
+      "name": "rfcomm_error_message_escaped",
+      "description": "RFCOMM error frame whose message pins escaping of quote, tab, control char, newline, and backslash (spec 9.3, 8.8).",
+      "kind": "rfcomm_roundtrip",
+      "inputs": {
+        "packet": {
+          "type": "error",
+          "body": {
+            "code": "protocol_error",
+            "message": "bad \"name\"\twith \u0001 control\nand\\slash"
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      },
+      "expected": {
+        "frame": "hex:000000777b2276657273696f6e223a322c2274797065223a226572726f72222c22626f6479223a7b22636f6465223a2270726f746f636f6c5f6572726f72222c226d657373616765223a22626164205c226e616d655c225c7477697468205c753030303120636f6e74726f6c5c6e616e645c5c736c617368227d7d00000000",
+        "packet": {
+          "type": "error",
+          "body": {
+            "code": "protocol_error",
+            "message": "bad \"name\"\twith \u0001 control\nand\\slash"
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      }
+    },
+    {
+      "name": "rfcomm_file_chunk_binary_payload",
+      "description": "file_chunk payload is raw bytes that are not valid UTF-8 (spec 9.3).",
+      "kind": "rfcomm_roundtrip",
+      "inputs": {
+        "packet": {
+          "type": "file_chunk",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "offset": 0
+          },
+          "payload": "hex:ff0080c3280d0a1b",
+          "id": null
+        }
+      },
+      "expected": {
+        "frame": "hex:0000006a7b2276657273696f6e223a322c2274797065223a2266696c655f6368756e6b222c22626f6479223a7b227472616e736665725f6964223a2238653462376331652d366631312d346636652d396633612d316332643365346635613662222c226f6666736574223a307d7d00000008ff0080c3280d0a1b",
+        "packet": {
+          "type": "file_chunk",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "offset": 0
+          },
+          "payload": "hex:ff0080c3280d0a1b",
+          "id": null
+        }
+      }
+    },
+    {
+      "name": "rfcomm_file_complete_sha256",
+      "description": "file_complete carries the lowercase hex SHA-256 of the sent bytes (spec 9.3).",
+      "kind": "rfcomm_roundtrip",
+      "inputs": {
+        "packet": {
+          "type": "file_complete",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "sha256": "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      },
+      "expected": {
+        "frame": "hex:000000ae7b2276657273696f6e223a322c2274797065223a2266696c655f636f6d706c657465222c22626f6479223a7b227472616e736665725f6964223a2238653462376331652d366631312d346636652d396633612d316332643365346635613662222c22736861323536223a2262393464323762393933346433653038613532653532643764613764616266616334383465666533376135333830656539303838663761636532656663646539227d7d00000000",
+        "packet": {
+          "type": "file_complete",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "sha256": "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      }
+    },
+    {
+      "name": "rfcomm_file_result_failure",
+      "description": "file_result with ok false carries an error code from section 14 (spec 9.3).",
+      "kind": "rfcomm_roundtrip",
+      "inputs": {
+        "packet": {
+          "type": "file_result",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "ok": false,
+            "error": "hash_mismatch"
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      },
+      "expected": {
+        "frame": "hex:000000837b2276657273696f6e223a322c2274797065223a2266696c655f726573756c74222c22626f6479223a7b227472616e736665725f6964223a2238653462376331652d366631312d346636652d396633612d316332643365346635613662222c226f6b223a66616c73652c226572726f72223a22686173685f6d69736d61746368227d7d00000000",
+        "packet": {
+          "type": "file_result",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "ok": false,
+            "error": "hash_mismatch"
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      }
+    },
+    {
+      "name": "rfcomm_file_result_success",
+      "description": "file_result with ok true omits the error member, which is required only on failure (spec 9.3).",
+      "kind": "rfcomm_roundtrip",
+      "inputs": {
+        "packet": {
+          "type": "file_result",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "ok": true
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      },
+      "expected": {
+        "frame": "hex:0000006a7b2276657273696f6e223a322c2274797065223a2266696c655f726573756c74222c22626f6479223a7b227472616e736665725f6964223a2238653462376331652d366631312d346636652d396633612d316332643365346635613662222c226f6b223a747275657d7d00000000",
+        "packet": {
+          "type": "file_result",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "ok": true
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      }
+    },
+    {
+      "name": "rfcomm_file_cancel_reason",
+      "description": "file_cancel reason carries a section 14 code (spec 9.3).",
+      "kind": "rfcomm_roundtrip",
+      "inputs": {
+        "packet": {
+          "type": "file_cancel",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "reason": "cancelled"
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      },
+      "expected": {
+        "frame": "hex:000000757b2276657273696f6e223a322c2274797065223a2266696c655f63616e63656c222c22626f6479223a7b227472616e736665725f6964223a2238653462376331652d366631312d346636652d396633612d316332643365346635613662222c22726561736f6e223a2263616e63656c6c6564227d7d00000000",
+        "packet": {
+          "type": "file_cancel",
+          "body": {
+            "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
+            "reason": "cancelled"
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      }
+    }
+  ]
+}

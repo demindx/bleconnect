@@ -1,0 +1,384 @@
+{
+  "format_version": 1,
+  "transport": "ble",
+  "spec_section": "docs/spec.md section 8 (BLE Protocol)",
+  "cases": [
+    {
+      "name": "ble_header_layout_byte_order",
+      "description": "10-byte header with every field non-zero; multi-byte integers are big-endian (spec 8.4).",
+      "kind": "ble_encode_frame",
+      "inputs": {
+        "frame": {
+          "frame_type": 2,
+          "message_id": 16909060,
+          "chunk_index": 5,
+          "chunk_count": 6,
+          "payload": "hex:6869"
+        }
+      },
+      "expected": {
+        "frame": "hex:010201020304000500066869"
+      }
+    },
+    {
+      "name": "ble_spec_example_clipboard_header",
+      "description": "Spec 19.1 single-chunk clipboard header for message_id 7 with an empty payload.",
+      "kind": "ble_encode_frame",
+      "inputs": {
+        "frame": {
+          "frame_type": 2,
+          "message_id": 7,
+          "chunk_index": 0,
+          "chunk_count": 1,
+          "payload": "hex:"
+        }
+      },
+      "expected": {
+        "frame": "hex:01020000000700000001"
+      }
+    },
+    {
+      "name": "ble_spec_example_control_header",
+      "description": "Spec 19.2 control header plus the exact find_phone JSON payload (spec 8.6).",
+      "kind": "ble_encode_frame",
+      "inputs": {
+        "frame": {
+          "frame_type": 1,
+          "message_id": 8,
+          "chunk_index": 0,
+          "chunk_count": 1,
+          "payload": "hex:7b2274797065223a2266696e645f70686f6e65222c22626f6479223a7b226475726174696f6e5f73223a33302c22766f6c756d65223a312e307d7d"
+        }
+      },
+      "expected": {
+        "frame": "hex:010100000008000000017b2274797065223a2266696e645f70686f6e65222c22626f6479223a7b226475726174696f6e5f73223a33302c22766f6c756d65223a312e307d7d"
+      }
+    },
+    {
+      "name": "ble_decode_frame_fields",
+      "description": "Decoding reads version, type, message_id, chunk_index, and chunk_count from fixed offsets (spec 8.4).",
+      "kind": "ble_decode_frame",
+      "inputs": {
+        "hex": "hex:0101deadbeef000100037b7d"
+      },
+      "expected": {
+        "frame": {
+          "frame_type": 1,
+          "message_id": 3735928559,
+          "chunk_index": 1,
+          "chunk_count": 3,
+          "payload": "hex:7b7d"
+        }
+      }
+    },
+    {
+      "name": "ble_chunk_size_mtu_23",
+      "description": "MTU 23 (also the unknown-MTU default) fits a 10-byte payload: 23 - 3 - 10 (spec 8.5).",
+      "kind": "ble_chunk_size",
+      "inputs": {
+        "mtu": 23
+      },
+      "expected": {
+        "chunk_size": 10
+      }
+    },
+    {
+      "name": "ble_chunk_size_mtu_100",
+      "description": "Chunk payload for MTU 100 is min(512, 100 - 3 - 10) = 87 bytes (spec 8.5).",
+      "kind": "ble_chunk_size",
+      "inputs": {
+        "mtu": 100
+      },
+      "expected": {
+        "chunk_size": 87
+      }
+    },
+    {
+      "name": "ble_chunk_size_mtu_517",
+      "description": "Chunk payload for the target MTU 517 is min(512, 517 - 3 - 10) = 504 bytes (spec 8.5).",
+      "kind": "ble_chunk_size",
+      "inputs": {
+        "mtu": 517
+      },
+      "expected": {
+        "chunk_size": 504
+      }
+    },
+    {
+      "name": "ble_chunk_size_capped_at_512",
+      "description": "Chunk payload never exceeds the 512-byte cap regardless of MTU (spec 8.5).",
+      "kind": "ble_chunk_size",
+      "inputs": {
+        "mtu": 1000
+      },
+      "expected": {
+        "chunk_size": 512
+      }
+    },
+    {
+      "name": "ble_control_json_compact_raw_utf8",
+      "description": "Control JSON uses compact separators without spaces and raw UTF-8 for non-ASCII text (spec 8.6).",
+      "kind": "ble_encode_chunks",
+      "inputs": {
+        "packet": {
+          "type": "hello",
+          "body": {
+            "protocol": 1,
+            "app_version": "0.1.0",
+            "device_name": "Ünï",
+            "capabilities": [
+              "clipboard",
+              "file"
+            ]
+          },
+          "payload": "hex:",
+          "id": null
+        },
+        "message_id": 9,
+        "mtu": 517
+      },
+      "expected": {
+        "frames": [
+          "hex:010100000009000000017b2274797065223a2268656c6c6f222c22626f6479223a7b2270726f746f636f6c223a312c226170705f76657273696f6e223a22302e312e30222c226465766963655f6e616d65223a22c39c6ec3af222c226361706162696c6974696573223a5b22636c6970626f617264222c2266696c65225d7d7d"
+        ]
+      }
+    },
+    {
+      "name": "ble_clipboard_chunks_mtu_100",
+      "description": "400-byte clipboard text split into 87-byte chunks at MTU 100: five frames, last one 52 bytes (spec 8.5).",
+      "kind": "ble_encode_chunks",
+      "inputs": {
+        "packet": {
+          "type": "clipboard",
+          "body": {
+            "text": "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+          },
+          "payload": "hex:",
+          "id": null
+        },
+        "message_id": 42,
+        "mtu": 100
+      },
+      "expected": {
+        "frames": [
+          "hex:01020000002a00000005303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536",
+          "hex:01020000002a00010005373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233",
+          "hex:01020000002a00020005343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930",
+          "hex:01020000002a00030005313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637",
+          "hex:01020000002a0004000538393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839"
+        ]
+      }
+    },
+    {
+      "name": "ble_clipboard_spec_chunk_count_example",
+      "description": "Spec 8.5 example: 400-byte text with a 100-byte chunk payload (MTU 113) uses chunk_count = 4.",
+      "kind": "ble_encode_chunks",
+      "inputs": {
+        "packet": {
+          "type": "clipboard",
+          "body": {
+            "text": "0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"
+          },
+          "payload": "hex:",
+          "id": null
+        },
+        "message_id": 43,
+        "mtu": 113
+      },
+      "expected": {
+        "frames": [
+          "hex:01020000002b0000000430313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839",
+          "hex:01020000002b0001000430313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839",
+          "hex:01020000002b0002000430313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839",
+          "hex:01020000002b0003000430313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839303132333435363738393031323334353637383930313233343536373839"
+        ]
+      }
+    },
+    {
+      "name": "ble_reassemble_clipboard_multi_chunk",
+      "description": "Three clipboard chunks reassemble in order into one clipboard packet; earlier frames yield nothing (spec 8.7).",
+      "kind": "ble_reassemble",
+      "inputs": {
+        "frames": [
+          "hex:010200000005000000036162636465666768696a",
+          "hex:010200000005000100036b6c6d6e6f7071727374",
+          "hex:0102000000050002000375"
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          {
+            "type": "clipboard",
+            "body": {
+              "text": "abcdefghijklmnopqrstu"
+            },
+            "payload": "hex:",
+            "id": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "ble_reassemble_control_multi_chunk",
+      "description": "A find_phone control message split across six frames reassembles into the control packet (spec 8.7).",
+      "kind": "ble_reassemble",
+      "inputs": {
+        "frames": [
+          "hex:01010000000b000000067b2274797065223a2266",
+          "hex:01010000000b00010006696e645f70686f6e6522",
+          "hex:01010000000b000200062c22626f6479223a7b22",
+          "hex:01010000000b000300066475726174696f6e5f73",
+          "hex:01010000000b00040006223a33302c22766f6c75",
+          "hex:01010000000b000500066d65223a312e307d7d"
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          {
+            "type": "find_phone",
+            "body": {
+              "duration_s": 30,
+              "volume": 1.0
+            },
+            "payload": "hex:",
+            "id": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "ble_duplicate_message_id_ignored",
+      "description": "Replaying the frames of a completed message_id yields no further packet (spec 8.5).",
+      "kind": "ble_reassemble",
+      "inputs": {
+        "frames": [
+          "hex:010200000006000000026162636465666768696a",
+          "hex:010200000006000100026b6c6d6e6f70",
+          "hex:010200000006000000026162636465666768696a",
+          "hex:010200000006000100026b6c6d6e6f70"
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          {
+            "type": "clipboard",
+            "body": {
+              "text": "abcdefghijklmnop"
+            },
+            "payload": "hex:",
+            "id": null
+          },
+          null,
+          null
+        ]
+      }
+    },
+    {
+      "name": "ble_missing_chunk_never_completes",
+      "description": "Chunk 1 never arrives: feeding three frames with only two distinct indexes must not complete the message (spec 8.7).",
+      "kind": "ble_reassemble",
+      "inputs": {
+        "frames": [
+          "hex:010200000007000000036162636465666768696a",
+          "hex:0102000000070002000375",
+          "hex:0102000000070002000375"
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          null
+        ]
+      }
+    },
+    {
+      "name": "ble_frame_too_short",
+      "description": "A value shorter than the 10-byte header is rejected (spec 8.4).",
+      "kind": "ble_decode_error",
+      "inputs": {
+        "hex": "hex:0102000000070000"
+      },
+      "expected": {
+        "error": "ProtocolError"
+      }
+    },
+    {
+      "name": "ble_unknown_frame_version",
+      "description": "Frame version 2 is unknown and the frame is dropped with an error (spec 8.4).",
+      "kind": "ble_decode_error",
+      "inputs": {
+        "hex": "hex:020100000007000000016869"
+      },
+      "expected": {
+        "error": "ProtocolError"
+      }
+    },
+    {
+      "name": "ble_unknown_frame_type",
+      "description": "Frame type 9 is unknown and the frame is dropped with an error (spec 8.4).",
+      "kind": "ble_decode_error",
+      "inputs": {
+        "hex": "hex:010900000007000000016869"
+      },
+      "expected": {
+        "error": "ProtocolError"
+      }
+    },
+    {
+      "name": "ble_payload_over_chunk_limit",
+      "description": "A 513-byte payload exceeds the 512-byte chunk payload limit (spec 8.5).",
+      "kind": "ble_decode_error",
+      "inputs": {
+        "hex": "hex:01020000000700000001000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expected": {
+        "error": "ProtocolError"
+      }
+    },
+    {
+      "name": "ble_chunk_index_not_below_count",
+      "description": "chunk_index 2 is not below chunk_count 2, so the frame is invalid (spec 8.4).",
+      "kind": "ble_decode_error",
+      "inputs": {
+        "hex": "hex:010200000007000200026162"
+      },
+      "expected": {
+        "error": "ProtocolError"
+      }
+    },
+    {
+      "name": "ble_chunk_count_below_one",
+      "description": "chunk_count 0 violates the rule that chunk_count is at least 1 (spec 8.4).",
+      "kind": "ble_decode_error",
+      "inputs": {
+        "hex": "hex:010200000007000000006162"
+      },
+      "expected": {
+        "error": "ProtocolError"
+      }
+    },
+    {
+      "name": "ble_inconsistent_chunk_metadata",
+      "description": "Two frames with the same message_id but different chunk_count are rejected during reassembly (spec 8.7).",
+      "kind": "ble_reassemble_error",
+      "inputs": {
+        "frames": [
+          "hex:010200000005000000026162",
+          "hex:010200000005000000036162"
+        ]
+      },
+      "expected": {
+        "error": "ProtocolError"
+      }
+    }
+  ]
+}

@@ -14,6 +14,11 @@ class LocalFileSource:
         self._path = Path(path).expanduser().resolve(strict=True)
         if not self._path.is_file():
             raise IsADirectoryError(self._path)
+        try:
+            with self._path.open("rb"):
+                pass
+        except OSError as exc:
+            raise PermissionError(f"file is not readable: {self._path}") from exc
 
     @property
     def name(self) -> str:

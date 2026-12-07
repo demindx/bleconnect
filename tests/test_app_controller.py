@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 from bleconnect.application.clipboard_service import ClipboardService
 from bleconnect.application.session import ConnectionState
@@ -68,5 +69,28 @@ def test_view_model_mirrors_controller_state() -> None:
         assert view_model.clipboard_paused is False
 
         await controller.stop()
+
+    asyncio.run(scenario())
+
+
+def test_find_phone_rounds_duration_and_volume_on_the_wire() -> None:
+    async def scenario() -> None:
+        link, peer = paired_links()
+        controller = AppController(
+            link, ClipboardService(MemoryClipboard("x"), link)
+        )
+
+        await controller.find_phone(duration_s=45.5, volume=0.755)
+
+        packet = await asyncio.wait_for(peer.receive(), 1)
+        assert packet.type == "find_phone"
+        assert type(packet.body["duration_s"]) is int
+        assert packet.body == {"duration_s": 46, "volume": 0.76}
+        wire = json.dumps(
+            {"type": packet.type, "body": packet.body},
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        assert wire == b'{"type":"find_phone","body":{"duration_s":46,"volume":0.76}}'
 
     asyncio.run(scenario())

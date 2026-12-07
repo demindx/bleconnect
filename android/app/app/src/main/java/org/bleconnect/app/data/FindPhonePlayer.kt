@@ -1,0 +1,138 @@
+package org.bleconnect.app.data
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import org.bleconnect.app.R
+
+/**
+ * Find-phone playback (specification 12.2): a bundled asset played by
+ * [MediaPlayer] on [STREAM_MUSIC] with the current stream volume saved and
+ * restored, default 30 seconds, hard maximum 120 seconds.
+ *
+ * All MediaPlayer work is marshalled to the main thread because the player
+ * posts its callbacks to the creating thread's looper.
+ */
+/*
+Pattern: Adapter with policy note (resource lifecycle)
+Where: data/FindPhonePlayer.kt (this file)
+Why: specification 12.2 pins the find-phone audio policy - play a bundled
+     asset on STREAM_MUSIC, save the current volume, raise it to the target,
+     restore it on stop, default 30 s with a 120 s maximum - and the
+     Do Not Disturb fallback (keep the current volume and report instead of
+     failing). Wrapping MediaPlayer and AudioManager behind play/stop keeps
+     that policy in one place, off the session thread, and lets the service
+     and the UI share one instance without touching Android audio APIs.
+Rejected alternative: setting the volume from SessionController - the
+     save/restore pairing would be split across classes and a failure path
+     could leave the user's volume changed.
+ */
+class FindPhonePlayer(
+    context: Context,
+    private val onRingingChanged: (Boolean) -> Unit,
+    private val onVolumeFallback: () -> Unit = {},
+) {
+    private val appContext = context.applicationContext
+    private val audioManager = context.applicationContext
+        .getSystemService(android.media.AudioManager::class.java)
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var player: MediaPlayer? = null
+    private var savedVolume: Int = -1
+    private var stopTask: Runnable? = null
+    private var prepared = false
+
+    val isRinging: Boolean
+        get() = player != null
+
+    /** Start (or restart) the find-phone sound. */
+    fun play(durationSeconds: Double, volume: Double) {
+        mainHandler.post {
+            stopInternal()
+            val maxVolume = audioManager?.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+                ?: 0
+            val target = (volume.coerceIn(0.0, 1.0) * maxVolume)
+                .toInt()
+                .coerceIn(0, maxVolume)
+            savedVolume = audioManager?.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) ?: -1
+            if (savedVolume >= 0) {
+                try {
+                    audioManager?.setStreamVolume(
+                        android.media.AudioManager.STREAM_MUSIC,
+                        target,
+                        0,
+                    )
+                } catch (error: SecurityException) {
+                    // Do Not Disturb or policy may refuse; keep the current volume.
+                    onVolumeFallback()
+                }
+            }
+
+            val durationMs = durationSeconds.coerceIn(1.0, 120.0).toLong() * 1000
+            val newPlayer = MediaPlayer()
+            newPlayer.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build(),
+            )
+            newPlayer.setDataSource(
+                appContext,
+                Uri.parse("android.resource://${appContext.packageName}/${R.raw.find_phone}"),
+            )
+            newPlayer.isLooping = true
+            newPlayer.setOnPreparedListener { preparedPlayer ->
+                prepared = true
+                if (player === preparedPlayer) {
+                    preparedPlayer.start()
+                }
+            }
+            newPlayer.setOnErrorListener { _, _, _ ->
+                stopInternal()
+                true
+            }
+            player = newPlayer
+            prepared = false
+            newPlayer.prepareAsync()
+
+            val stopRunnable = Runnable { stopInternal() }
+            stopTask = stopRunnable
+            mainHandler.postDelayed(stopRunnable, durationMs)
+            onRingingChanged(true)
+        }
+    }
+
+    /** Stop playback immediately and restore the saved volume. */
+    fun stop() {
+        mainHandler.post { stopInternal() }
+    }
+
+    private fun stopInternal() {
+        stopTask?.let { mainHandler.removeCallbacks(it) }
+        stopTask = null
+        player?.let { current ->
+            player = null
+            try {
+                if (prepared) current.stop()
+            } catch (ignored: IllegalStateException) {
+                // Never prepared or already stopped.
+            }
+            runCatching { current.reset() }
+            current.release()
+        }
+        prepared = false
+        val volume = savedVolume
+        savedVolume = -1
+        if (volume >= 0) {
+            try {
+                audioManager?.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, volume, 0)
+            } catch (ignored: SecurityException) {
+                // Nothing to restore if the policy refuses.
+            }
+        }
+        onRingingChanged(false)
+    }
+}

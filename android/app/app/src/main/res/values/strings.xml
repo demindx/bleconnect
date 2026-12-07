@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BLEConnect</string>
+    <string name="notification_channel_name">Service status</string>
+    <string name="notification_channel_description">Shows the BLEConnect connection status</string>
+</resources>

@@ -4,31 +4,34 @@
 
 BLEConnect shares clipboard text, transfers explicitly selected files, and
 finds the phone over Bluetooth. The Linux companion is Python with a PySide6/Qt
-GUI and BlueZ; the Android app is Python with Kivy and a small native Bluetooth
-bridge. BLE GATT carries presence, control, find-phone, and clipboard text;
-Bluetooth Classic RFCOMM carries on-demand file transfers. Application logic
-stays independent of both GUIs and of platform APIs.
+GUI and BlueZ; the Android app is a fully native Kotlin application (Gradle,
+Compose, foreground service). BLE GATT carries presence, control, find-phone,
+and clipboard text; Bluetooth Classic RFCOMM carries on-demand file transfers.
+Linux application logic stays independent of the Qt GUI and of platform APIs;
+the Android app implements the same wire protocol in Kotlin. The canonical
+dual-implementation contract is `docs/spec.md` 1.3.
 
 `docs/spec.md` is the canonical product and protocol specification.
 `docs/architecture.md` records architectural boundaries and dependency rules.
 
 ## Project Structure & Module Organization
 
-- `src/bleconnect/protocol.py` - shared RFCOMM v2 framing and validation.
+- `src/bleconnect/protocol.py` - RFCOMM v2 framing and validation, specified
+  once in `docs/spec.md` and implemented per platform.
 - `src/bleconnect/ble_protocol.py` - BLE chunk framing and reassembly.
-- `src/bleconnect/messages.py` - shared message type names and helpers.
+- `src/bleconnect/messages.py` - message type names and helpers.
 - `src/bleconnect/application/` - use cases and ports (no platform imports).
 - `src/bleconnect/presentation/` - UI-agnostic view models and the application
-  facade shared by Qt and Kivy.
+  facade for the Qt interface.
 - `src/bleconnect/adapters/linux/` - BlueZ pairing, BLE central, RFCOMM,
   clipboard, trusted devices.
 - `src/bleconnect/adapters/filesystem/` - local file source/sink for explicit
   transfers and a future rooted-file adapter for shared folders.
 - `src/bleconnect/adapters/ui/qt/` - thin PySide6 views (planned).
-- `src/bleconnect/adapters/ui/kivy/` - thin Kivy screens (planned).
-- `src/bleconnect/platform/` - per-platform composition roots.
-- `android/` - Android packaging, permissions, and the native Bluetooth bridge
-  (planned).
+- `src/bleconnect/platform/` - composition roots (`linux.py`).
+- `android/app/` - native Kotlin Android app (Gradle project).
+- `protocol/vectors/` - golden wire vectors shared by the Python and Kotlin
+  protocol implementations.
 - `tests/` - unit and integration tests named `test_<behavior>.py`.
 - `docs/` - specification, architecture, and operational notes.
 
@@ -38,17 +41,17 @@ first behavior exists.
 ## Build, Test, and Development Commands
 
 Use `uv sync` to create or update the environment and `uv run` for project
-commands. The CLI currently exposes `uv run bleconnect --version`; further
-commands are documented in `README.md` as they are added.
+commands. The CLI exposes `uv run bleconnect --version` plus the subcommands
+documented in `README.md` (`ble-scan`, `ble-ping`, `discover`, `pair`,
+`forget`, `rfcomm-server`, `send-file`).
 
 - Linux extras: `uv sync --extra linux` (BlueZ via `dbus-next`, BLE via
   `bleak`).
 - GUI extras: `uv sync --extra gui` (PySide6, qasync).
-- Android extras: `uv sync --extra android` (Kivy, pyjnius).
 - Development tools: `uv sync --extra dev`; run tests with `uv run pytest`.
 
-Android packaging uses Kivy with Buildozer/python-for-android and requires the
-Android SDK/NDK. Document new executable commands in `README.md`.
+The Android app is a native Kotlin Gradle project under `android/app/`; it
+needs no Python extras. Document new executable commands in `README.md`.
 
 ## Coding Style & Naming Conventions
 
@@ -105,12 +108,12 @@ Use a pattern only when it names an existing problem. Typical choices:
 | --- | --- | --- |
 | Ports and Adapters | `application/ports.py`, `adapters/` | Keep use cases free of platform APIs |
 | Strategy | clipboard providers, link factories | Choose a backend at runtime |
-| Adapter | BlueZ, pyjnius, Qt, Kivy | Isolate foreign APIs |
+| Adapter | BlueZ, Qt | Isolate foreign APIs |
 | Repository | trusted devices, settings | Separate persistence from use cases |
-| Observer | view models to Qt signals / Kivy properties | Update views without coupling |
+| Observer | view models to Qt signals | Update views without coupling |
 | State | connection lifecycle | Explicit, testable transitions |
-| Facade | `AppController` | One entry point for both GUIs |
-| Factory / Composition Root | `platform/linux.py`, `platform/android.py` | Assemble concrete adapters once |
+| Facade | `AppController` | One entry point for the Qt GUI |
+| Factory / Composition Root | `platform/linux.py` | Assemble concrete adapters once |
 
 Prefer plain methods over Command objects unless queueing or undo is required.
 Do not introduce a pattern without a concrete problem it reduces.
@@ -118,10 +121,9 @@ Do not introduce a pattern without a concrete problem it reduces.
 ## Architecture & Dependency Rules
 
 ```text
-Qt view (PySide6) ─┐
-                   ├─> ViewModels / AppController ─> services ─> ports
-Kivy view ─────────┘                                        ▲
-                                          platform adapters ─┘
+Qt view (PySide6) ──> ViewModels / AppController ──> services ──> ports
+                                                          ▲
+                                        platform adapters ─┘
 ```
 
 - UI depends on view models and the facade, never on adapters directly.
@@ -129,16 +131,18 @@ Kivy view ─────────┘                                        
 - Adapters implement ports and may import OS libraries.
 - Only composition roots construct concrete adapters.
 - `application/`, `presentation/`, and `protocol.py` must not import PySide6,
-  Kivy, `dbus_next`, Android classes, or desktop clipboard tools.
-- Keep packet definitions shared; do not fork protocol logic per platform.
+  `dbus_next`, or desktop clipboard tools.
+- The Kotlin Android app does not depend on the Python `bleconnect` package.
+- The canonical dual-implementation contract is `docs/spec.md` 1.3; both
+  implementations follow it and the golden vectors in `protocol/vectors/`.
 
 ## Presentation Layer
 
-- Write view models in pure Python with no Qt or Kivy imports. Both GUIs reuse
-  the same view models and facade to keep behavior identical (DRY).
+- Write view models in pure Python with no Qt imports. The view models and the
+  facade serve the Linux Qt interface; the Android UI is native Compose in
+  Kotlin and does not reuse them. What both sides share is the wire contract;
+  see `docs/spec.md` 1.3.
 - Linux uses PySide6 with `qasync` so asyncio and Qt share one event loop.
-- Android uses Kivy with asyncio on a background thread; schedule UI updates
-  with `Clock.schedule_once` or an equivalent thin adapter.
 - Views collect input and render state only. Connection, clipboard, and file
   behavior belongs in the facade or services.
 - Do not block a UI thread. Long operations are async and report progress.
@@ -162,13 +166,15 @@ Primary agent:
 Subagents live in `.opencode/agents/`:
 
 - `python-developer` - core Python, Linux adapters, CLI, and their tests.
-- `android-developer` - Android service, Kivy UI, Java bridge, MediaStore, and
-  Android-specific tests.
+- `android-developer` - the native Kotlin Android app: Gradle project, BLE
+  peripheral, foreground service, Compose UI, MediaStore, and Android-specific
+  tests.
 - `code-reviewer` - read-only review of architecture, protocol, tests, and
   pattern notes.
 - `test-engineer` - writes and runs hardware-free pytest coverage; edits only
   `tests/`.
-- `android-tester` - builds APKs, inspects manifests, and runs ADB/device checks.
+- `android-tester` - builds with Gradle, inspects manifests, and runs ADB/device
+  checks.
 - `docs-writer` - updates specs, architecture, and README files; does not edit
   code.
 
@@ -183,6 +189,13 @@ run. Restart opencode after adding or changing agent files.
   `pytest-asyncio` only if its value is clear.
 - Prefer fakes and injected ports over hardware. Test transport-agnostic
   behavior with TCP or `socketpair`, not RFCOMM.
+- Kotlin unit tests for the Android app run with
+  `./gradlew :app:testDebugUnitTest`; the shared-vector conformance test lives
+  in `tests/test_protocol_vectors.py` (only the vector data lives in
+  `protocol/vectors/`) and must pass on both the Python and the Kotlin side.
+- The Kotlin unit tests must run without a device, and the vector conformance
+  test on the Android side must read every case in the vector files rather
+  than a fixed list.
 - Planned markers: `unit`, `integration`, and `hardware`. CI must run without
   Bluetooth and exclude `hardware` tests.
 - Real-device checks require a paired Android device and a Linux machine with

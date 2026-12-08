@@ -139,7 +139,8 @@ fn open_rfcomm_listener() -> Result<ListeningSocket, PortError> {
             )));
         }
 
-        info!("Windows RFCOMM SDP server listening on channel {}", local.port);
+        let port = local.port;
+        info!("Windows RFCOMM SDP server listening on channel {port}");
         Ok(listener)
     }
 }
@@ -195,7 +196,8 @@ impl RfcommAcceptor for WindowsRfcommServer {
                     WSAGetLastError()
                 )));
             }
-            Ok((client, format_bt_addr(remote.btAddr)))
+            let bt_addr = remote.btAddr;
+            Ok((client, format_bt_addr(bt_addr)))
         })
         .await
         .map_err(|e| PortError::Connection(e.to_string()))??;

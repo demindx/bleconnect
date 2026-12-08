@@ -1,8 +1,11 @@
-//! Composition root and CLI entry point for the pure-Rust RFCOMM BLEConnect Linux companion.
+//! Composition root and CLI entry point for the pure-Rust RFCOMM BLEConnect
+//! desktop companion (Linux + Windows).
 
 mod settings_window;
 mod theme;
 mod tray;
+#[cfg(target_os = "windows")]
+mod tray_windows;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,23 +15,19 @@ use bleconnect_core::connection_manager::ConnectionManager;
 use bleconnect_core::file_transfer_service::FileTransferService;
 use bleconnect_core::pairing_service::PairingService;
 use bleconnect_core::ports::{
-    ClipboardPort, ClipboardSnapshot, ClipboardWatcher, FileSinkFactory, PairingPort, PortError,
-    RfcommAcceptor, TrustedDeviceStore,
+    AutostartPort, ClipboardPort, ClipboardSnapshot, ClipboardWatcher, FileSinkFactory,
+    PairingPort, PortError, RfcommAcceptor, TrustedDeviceStore,
 };
 use bleconnect_core::presentation::AppController;
 use bleconnect_core::session::SessionEvent;
-use bleconnect_linux::autostart::XdgAutostart;
-use bleconnect_linux::bluez_pairing::BluezPairingAdapter;
-use bleconnect_linux::clipboard::{LinuxClipboard, LinuxClipboardWatcher};
 use bleconnect_linux::filesystem::{LocalFileSinkFactory, LocalFileSource};
-use bleconnect_linux::rfcomm::BluezRfcommServer;
 use bleconnect_linux::settings::JsonSettingsStore;
 use bleconnect_linux::trusted_devices::JsonTrustedDeviceStore;
 use clap::{Parser, Subcommand};
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 
-use crate::tray::{BleConnectTray, TrayCommand};
+use crate::tray::TrayCommand;
 
 #[derive(Parser)]
 #[command(
@@ -38,12 +37,12 @@ use crate::tray::{BleConnectTray, TrayCommand};
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Discover Bluetooth devices via BlueZ
+    /// Discover Bluetooth devices
     Discover {
         #[arg(long, default_value_t = 8.0)]
         timeout: f64,
@@ -69,7 +68,7 @@ enum Commands {
         address: Option<String>,
         path: PathBuf,
     },
-    /// Start the Linux system tray app (ksni) and Material 3 egui window
+    /// Start the system tray app and Material 3 egui window
     Tray {
         /// Open the Material 3 window immediately
         #[arg(long)]
@@ -90,11 +89,87 @@ impl ClipboardPort for NullClipboard {
 }
 
 fn hostname() -> String {
-    std::fs::read_to_string("/etc/hostname")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "linux".to_string())
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var("COMPUTERNAME")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "windows".to_string())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::fs::read_to_string("/etc/hostname")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "linux".to_string())
+    }
+}
+
+fn make_pairing() -> Arc<dyn PairingPort> {
+    #[cfg(target_os = "linux")]
+    {
+        Arc::new(bleconnect_linux::bluez_pairing::BluezPairingAdapter)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Arc::new(bleconnect_windows::bluetooth_pairing::WindowsPairingAdapter)
+    }
+}
+
+fn make_rfcomm_acceptor() -> Arc<dyn RfcommAcceptor> {
+    #[cfg(target_os = "linux")]
+    {
+        Arc::new(bleconnect_linux::rfcomm::BluezRfcommServer::new())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Arc::new(bleconnect_windows::rfcomm::WindowsRfcommServer::new())
+    }
+}
+
+fn make_autostart() -> Arc<dyn AutostartPort> {
+    #[cfg(target_os = "linux")]
+    {
+        Arc::new(bleconnect_linux::autostart::XdgAutostart::default_entry())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Arc::new(bleconnect_windows::autostart::WindowsAutostart::default_entry())
+    }
+}
+
+fn make_clipboard() -> (Arc<dyn ClipboardPort>, Option<Arc<dyn ClipboardWatcher>>) {
+    #[cfg(target_os = "linux")]
+    {
+        match bleconnect_linux::clipboard::LinuxClipboard::detect().map(Arc::new) {
+            Some(c) => {
+                let watcher: Arc<dyn ClipboardWatcher> = Arc::new(
+                    bleconnect_linux::clipboard::LinuxClipboardWatcher::new(Arc::clone(&c)),
+                );
+                (c, Some(watcher))
+            }
+            None => {
+                warn!("no Wayland/X11 clipboard tool found; clipboard sync disabled");
+                (Arc::new(NullClipboard), None)
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        match bleconnect_windows::clipboard::WindowsClipboard::new().map(Arc::new) {
+            Ok(c) => {
+                let watcher: Arc<dyn ClipboardWatcher> = Arc::new(
+                    bleconnect_windows::clipboard::WindowsClipboardWatcher::new(Arc::clone(&c)),
+                );
+                (c, Some(watcher))
+            }
+            Err(err) => {
+                warn!("Windows clipboard unavailable ({err}); clipboard sync disabled");
+                (Arc::new(NullClipboard), None)
+            }
+        }
+    }
 }
 
 fn main() {
@@ -111,7 +186,8 @@ fn main() {
         .build()
         .expect("failed to start tokio runtime");
 
-    match cli.command {
+    let command = cli.command.unwrap_or(Commands::Tray { window: true });
+    match command {
         Commands::Tray { window } => run_tray_app(rt, window),
         other => {
             if let Err(err) = rt.block_on(run_cli_command(other)) {
@@ -126,7 +202,7 @@ async fn run_cli_command(cmd: Commands) -> Result<(), PortError> {
     let trusted: Arc<dyn TrustedDeviceStore> = Arc::new(JsonTrustedDeviceStore::new(
         JsonTrustedDeviceStore::default_path(),
     ));
-    let pairing = PairingService::new(Arc::new(BluezPairingAdapter), Arc::clone(&trusted));
+    let pairing = PairingService::new(make_pairing(), Arc::clone(&trusted));
 
     match cmd {
         Commands::Discover { timeout } => {
@@ -145,7 +221,7 @@ async fn run_cli_command(cmd: Commands) -> Result<(), PortError> {
         Commands::RfcommServer { download_dir } => {
             let dir = LocalFileSinkFactory::expand_tilde(&download_dir);
             let factory = LocalFileSinkFactory::new(dir);
-            let server = BluezRfcommServer::new();
+            let server = make_rfcomm_acceptor();
             info!("waiting for incoming RFCOMM file transfer...");
             let (peer, link) = server.accept().await?;
             if !trusted.is_trusted(&peer.address).await? {
@@ -168,7 +244,7 @@ async fn run_cli_command(cmd: Commands) -> Result<(), PortError> {
                 }
             }
             let source = LocalFileSource::open(path).await?;
-            let server = BluezRfcommServer::new();
+            let server = make_rfcomm_acceptor();
             info!("waiting for trusted Android peer to connect over RFCOMM...");
             let (peer, link) = server.accept().await?;
             if !trusted.is_trusted(&peer.address).await? {
@@ -211,21 +287,14 @@ async fn run_cli_command(cmd: Commands) -> Result<(), PortError> {
 fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
     let handle = rt.handle().clone();
 
-    let linux_clip = LinuxClipboard::detect().map(Arc::new);
-    let clip_port: Arc<dyn ClipboardPort> = match &linux_clip {
-        Some(c) => c.clone(),
-        None => {
-            warn!("no Wayland/X11 clipboard tool found; clipboard sync disabled");
-            Arc::new(NullClipboard)
-        }
-    };
+    let (clip_port, clip_watcher) = make_clipboard();
     let clipboard_svc = Arc::new(ClipboardService::new(clip_port, true));
     let settings_store = Arc::new(JsonSettingsStore::new(JsonSettingsStore::default_path()));
     let trusted_store: Arc<dyn TrustedDeviceStore> = Arc::new(JsonTrustedDeviceStore::new(
         JsonTrustedDeviceStore::default_path(),
     ));
-    let autostart = Arc::new(XdgAutostart::default_entry());
-    let pairing: Arc<dyn PairingPort> = Arc::new(BluezPairingAdapter);
+    let autostart = make_autostart();
+    let pairing = make_pairing();
 
     let controller = AppController::with_pairing(
         Arc::clone(&clipboard_svc),
@@ -239,30 +308,40 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
     let (stop_tx, stop_rx) = watch::channel(false);
     let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
 
-    // Start ksni system tray.
-    let tray = BleConnectTray::new(
+    // Start platform system tray.
+    #[cfg(target_os = "linux")]
+    let linux_tray_handle = {
+        let tray = crate::tray::BleConnectTray::new(
+            Arc::clone(&controller),
+            handle.clone(),
+            ui_tx.clone(),
+            stop_tx.clone(),
+        );
+        let tray_service = ksni::TrayService::new(tray);
+        let tray_handle = tray_service.handle();
+        tray_service.spawn();
+
+        let mut sub = controller.subscribe();
+        let tray_handle_sub = tray_handle.clone();
+        rt.spawn(async move {
+            while sub.changed().await.is_ok() {
+                tray_handle_sub.update(|_| {});
+            }
+        });
+        tray_handle
+    };
+
+    #[cfg(target_os = "windows")]
+    crate::tray_windows::spawn_windows_tray(
         Arc::clone(&controller),
         handle.clone(),
         ui_tx.clone(),
         stop_tx.clone(),
+        stop_rx.clone(),
     );
-    let tray_service = ksni::TrayService::new(tray);
-    let tray_handle = tray_service.handle();
-    tray_service.spawn();
-
-    {
-        let mut sub = controller.subscribe();
-        let tray_handle = tray_handle.clone();
-        rt.spawn(async move {
-            while sub.changed().await.is_ok() {
-                tray_handle.update(|_| {});
-            }
-        });
-    }
 
     // Start local clipboard watcher -> send to active RFCOMM session.
-    if let Some(linux_clip) = linux_clip {
-        let watcher = LinuxClipboardWatcher::new(linux_clip);
+    if let Some(watcher) = clip_watcher {
         let clip_svc = Arc::clone(&clipboard_svc);
         let ctrl = Arc::clone(&controller);
         let (tx, mut rx) = mpsc::channel(16);
@@ -286,7 +365,7 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
             LocalFileSinkFactory::expand_tilde(&controller.snapshot().settings.download_dir);
         let sink_factory: Arc<dyn FileSinkFactory> =
             Arc::new(LocalFileSinkFactory::new(download_dir));
-        let acceptor: Arc<dyn RfcommAcceptor> = Arc::new(BluezRfcommServer::new());
+        let acceptor = make_rfcomm_acceptor();
         let manager = ConnectionManager::new(
             acceptor,
             Arc::clone(&trusted_store),
@@ -379,5 +458,6 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
         }
     }
     let _ = stop_tx.send(true);
-    tray_handle.shutdown();
+    #[cfg(target_os = "linux")]
+    linux_tray_handle.shutdown();
 }

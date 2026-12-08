@@ -7,7 +7,6 @@ license.workspace = true
 [dependencies]
 async-trait.workspace = true
 bleconnect-core = { path = "../bleconnect-core" }
-bluer.workspace = true
 directories.workspace = true
 futures.workspace = true
 hex.workspace = true
@@ -18,3 +17,6 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+bluer.workspace = true

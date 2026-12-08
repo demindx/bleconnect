@@ -61,6 +61,39 @@ jobs:
           name: release-linux
           path: dist/bleconnect-linux-x86_64.tar.gz
 
+  build-windows:
+    name: Build Windows (x86_64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run tests
+        run: cargo test --workspace
+
+      - name: Build release binary
+        run: cargo build --release -p bleconnect-desktop
+
+      - name: Package Windows zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/bleconnect-windows-x86_64 | Out-Null
+          Copy-Item target/release/bleconnect.exe dist/bleconnect-windows-x86_64/
+          Copy-Item README.md dist/bleconnect-windows-x86_64/
+          Compress-Archive -Path dist/bleconnect-windows-x86_64 -DestinationPath dist/bleconnect-windows-x86_64.zip -Force
+
+      - name: Upload Windows release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/bleconnect-windows-x86_64.zip
+
   build-android:
     name: Build Android APK
     runs-on: ubuntu-latest
@@ -117,13 +150,19 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-linux, build-android]
+    needs: [build-linux, build-windows, build-android]
     runs-on: ubuntu-latest
     steps:
       - name: Download Linux artifact
         uses: actions/download-artifact@v4
         with:
           name: release-linux
+          path: release-assets
+
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: release-windows
           path: release-assets
 
       - name: Download Android artifact
@@ -134,7 +173,7 @@ jobs:
 
       - name: Generate SHA-256 checksums
         working-directory: release-assets
-        run: sha256sum bleconnect-linux-x86_64.tar.gz bleconnect-android.apk > SHA256SUMS.txt
+        run: sha256sum bleconnect-linux-x86_64.tar.gz bleconnect-windows-x86_64.zip bleconnect-android.apk > SHA256SUMS.txt
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -143,5 +182,6 @@ jobs:
           generate_release_notes: true
           files: |
             release-assets/bleconnect-linux-x86_64.tar.gz
+            release-assets/bleconnect-windows-x86_64.zip
             release-assets/bleconnect-android.apk
             release-assets/SHA256SUMS.txt

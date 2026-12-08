@@ -3,60 +3,75 @@
 Use a small Clean Architecture / ports-and-adapters structure. Keep feature workflows independent of Bluetooth libraries and desktop or Android APIs.
 
 ```text
-Linux UI (Qt/CLI) ──> Application services ──> ports
-                                                ▲
-                          platform adapters ────┘
+Linux UI (ksni / egui / CLI) ──> AppController / Services ──> ports
+                                                               ▲
+                                      bleconnect-linux adapters┘
 ```
 
-The Android app is a separate native Kotlin codebase under `android/app/`; it
-does not import this package. Both sides share only the wire contract; the
-canonical dual-implementation statement lives in `docs/spec.md` 1.3.
+The Linux companion is a pure-Rust Cargo workspace (`bleconnect-core`, `bleconnect-linux`, `bleconnect-desktop`). The Android app is a separate native Kotlin codebase under `android/app/`; it does not depend on the Rust crates. Both sides share only the wire contract; the canonical dual-implementation statement lives in `docs/spec.md` 1.3.
 
 ## Responsibilities
 
-- **Presentation** — Linux Qt views (planned) and CLI. Collect user choices and display status; do not implement transport or file access. The Android UI is native Compose inside the Kotlin app and does not live in this package.
-- **Application services** — coordinate actions such as pairing, clipboard synchronization, and downloading a file. Depend on interfaces, not platform packages.
-- **Repositories** — load and save application data, such as trusted-device metadata and user preferences. A repository is not the Bluetooth connection itself.
-- **Platform adapters** — implement ports using BlueZ/RFCOMM and BLE on Linux, OS clipboard APIs, and filesystem access.
-- **Protocol** — packet types, framing, version negotiation, and payload rules, specified once in `docs/spec.md` and implemented per platform (Python, Kotlin) against the same golden vectors.
+- **Presentation (`bleconnect-desktop`)** — `ksni` StatusNotifierItem tray, `egui`/`eframe` settings window, and CLI. Collect user choices and display `AppSnapshot` state via `AppController`; do not implement transport or file access. The Android UI is native Compose inside the Kotlin app.
+- **Core (`bleconnect-core`)** — protocol codecs, ports, application services (session, clipboard, file transfer, pending transfers, connection manager, pairing), and UI-agnostic `AppSnapshot` / `AppController`. Depends only on standard/async/serde/hash crates, never on BlueZ, D-Bus, `ksni`, or `eframe`.
+- **Linux Adapters (`bleconnect-linux`)** — implement core ports using `bluer` (BLE central, pairing, RFCOMM), `zbus` (`org.bluez.Bearer.LE1` dual-mode support), `wl-clipboard`/`xclip`, XDG JSON repositories/autostart, and atomic `.part` local filesystem I/O.
+- **Protocol** — packet types, framing, version negotiation, and payload rules, specified once in `docs/spec.md` and implemented per platform (Rust, Kotlin) against the same golden vectors in `protocol/vectors/`.
 
-## Transport split
+## Transport
 
-The canonical transport and protocol details live in `docs/spec.md`. Bluetooth
-has two distinct roles:
-
-- **BLE GATT** — presence, control messages, find-phone, and clipboard text.
-  Android is the peripheral/advertiser; Linux is the central/GATT client.
-- **RFCOMM** — on-demand file transfer only. Linux is the server; Android
-  connects when a transfer starts.
-
-Clipboard and file transfer use separate ports even though both ultimately cross
-Bluetooth. This keeps platform permissions, reconnection rules, and test fakes
-independent.
+All traffic — session handshake (`hello`/`hello_ack`), heartbeat (`ping`/`pong`), clipboard text, `find_phone`, and chunked file transfers — runs over a single unified **Bluetooth Classic RFCOMM v2** connection (SDP UUID `d37b4a30-8e74-4f36-9a01-7d3a8f7c2b10`). Linux runs the persistent RFCOMM server (`BluezRfcommServer`, accepting only trusted/bonded peers); Android runs the RFCOMM client inside `BleConnectService` with automatic reconnect/backoff.
 
 ## Dependency rules
 
-Application services may call ports and protocol code. Platform adapters implement ports and may depend on OS libraries. UI calls application services. Keep dependencies pointing inward: application logic must not import Qt, BlueZ, or desktop clipboard tools.
+- `bleconnect-core` may depend only on pure protocol/async/crypto/serde crates; it must NEVER depend on `bluer`, `zbus`, `ksni`, `eframe`, `egui`, or desktop clipboard tools.
+- `bleconnect-linux` implements `bleconnect-core::ports` and may depend on OS/D-Bus/BlueZ crates.
+- `bleconnect-desktop` is the composition root (`src/main.rs`); UI modules (`src/tray.rs`, `src/settings_window.rs`) depend only on `bleconnect-core::presentation` and `bleconnect-core::ports`, never directly on `bleconnect-linux`.
+- `protocol/vectors/` holds golden vectors that both Rust (`crates/bleconnect-core/tests/protocol_vectors.rs`) and Kotlin (`ConformanceVectorsTest.kt`) must pass dynamically.
 
-`protocol/vectors/` holds golden vectors that both protocol implementations
-must pass. The Kotlin Android app does not depend on the Python `bleconnect`
-package; the canonical dual-implementation contract is `docs/spec.md` 1.3.
+## Rust workspace layout
 
-The RFCOMM v2 framing is specified once in `docs/spec.md` and implemented
-twice — it is not shared code between the Python and the Kotlin side. A rooted
-filesystem adapter is reserved for directory browsing, which is an explicit
-non-goal of the MVP (`docs/spec.md` 1.2); when it is added it must reject
-paths that resolve outside the directory explicitly shared by the user.
-Clipboard and file operations should be separate ports because their
-permissions and platform behavior differ.
+```text
+Cargo.toml
+crates/
+  bleconnect-core/
+    src/
+      protocol.rs              # RFCOMM v2 framing and validation
+      ble_protocol.rs          # BLE chunk framing and reassembly
+      messages.rs              # Message types, error codes, helpers
+      file_names.rs            # Filename sanitization and collision naming
+      ports.rs                 # Async trait ports and domain types
+      session.rs               # Spec 8.6 handshake, heartbeat, dispatch
+      clipboard_service.rs     # 64 KiB limit, sensitive filter, echo suppression
+      file_transfer_service.rs # Sender/receiver transfer state machine
+      pending_transfers.rs     # BLE file_incoming -> RFCOMM coordination
+      connection_manager.rs    # Scan -> connect -> hold -> backoff state machine
+      pairing_service.rs       # Discover, pair, forget + trusted store
+      presentation.rs          # AppSnapshot + AppController facade
+    tests/
+      protocol_vectors.rs      # Golden wire vector conformance suite
+      services.rs              # Hardware-free unit & integration tests
+  bleconnect-linux/
+    src/
+      ble_central.rs           # bluer BLE central + zbus Bearer.LE1 dual-mode
+      bluez_pairing.rs         # bluer discovery and pairing
+      rfcomm.rs                # bluer RFCOMM server/client PacketLink
+      clipboard.rs             # wl-clipboard / xclip + watcher
+      trusted_devices.rs       # XDG JSON trusted-device repository
+      settings.rs              # XDG JSON settings repository
+      autostart.rs             # XDG .desktop autostart manager
+      filesystem.rs            # LocalFileSource & atomic .part LocalFileSink
+    tests/
+      adapters.rs              # Hardware-free filesystem & XDG tests
+  bleconnect-desktop/
+    src/
+      main.rs                  # Composition root & CLI (clap)
+      tray.rs                  # ksni StatusNotifierItem tray
+      settings_window.rs       # egui/eframe settings & status window
+```
 
 ## Native Kotlin Android application
 
-The Android app is a fully native Kotlin application under `android/app/`
-(package `org.bleconnect.app`). It does not depend on the Python `bleconnect`
-package, and no Python runs on Android.
-
-Package layout inside `android/app/`:
+The Android app is a fully native Kotlin application under `android/app/` (package `org.bleconnect.app`). It does not depend on the Rust crates.
 
 ```text
 android/app/app/src/main/java/org/bleconnect/app/
@@ -72,62 +87,5 @@ android/app/app/src/main/java/org/bleconnect/app/
   data/                # clipboard, find phone, MediaStore, SAF
   ui/                  # Compose screens; state observed via coroutines/Flow
 ```
-
-Protocol contract: the canonical dual-implementation statement lives in
-`docs/spec.md` 1.3, and the decision itself is recorded as a pattern note in
-`docs/spec.md` 6.4. In short, the protocol is specified once and implemented
-twice (Python and Kotlin) against `docs/spec.md` plus the golden vectors in
-`protocol/vectors/`; a protocol change lands there first and both
-implementations follow.
-
-## Initial module plan
-
-```text
-src/bleconnect/
-  protocol.py
-  ble_protocol.py
-  application/
-    pairing_service.py
-    clipboard_service.py
-    file_transfer_service.py
-    file_browser_service.py   # future shared-folder feature
-    session.py
-    ports.py
-  presentation/
-    app_controller.py
-    view_models.py
-  adapters/
-    linux/bluez_pairing.py
-    linux/ble_central.py
-    linux/rfcomm.py
-    linux/clipboard.py
-    linux/trusted_devices.py
-    filesystem/file_source.py
-    filesystem/file_sink.py
-    filesystem/rooted_files.py  # future shared-folder feature
-  platform/
-    linux.py
-```
-
-Outside this package, `protocol/vectors/` holds the golden vectors shared by
-the Python and Kotlin protocol implementations.
-
-Implemented today: RFCOMM v2 framing, BLE frame chunking and
-reassembly, message helpers, application ports, clipboard, file-transfer, and
-pairing services, a packet dispatcher and session loop with the greeting
-handshake, `AppController`, view models for the Qt interface, the Linux
-composition root, and the Linux adapters (BlueZ pairing, BLE central, RFCOMM
-server, clipboard providers/watcher, trusted devices, local file source/sink,
-and the `send-file` command). The core and adapters are covered by
-hardware-free tests using in-memory links and fakes. On the Kotlin side,
-`android/app/` implements the BLE peripheral, foreground service, Compose UI,
-RFCOMM client, MediaStore and SAF storage, clipboard, find phone, and the wire
-codec, covered by unit tests and the shared-vector conformance test.
-
-Not implemented yet: Qt views, automatic reconnect/backoff, the clipboard IME,
-battery-optimization guidance in the Android app, and the 30-minute screen-off
-soak. The Python-side items must implement the ports in
-`application/ports.py`; application services do not perform platform work. The
-Kotlin app follows `docs/spec.md` 1.3 instead.
 
 Add modules when their first behavior is implemented; avoid empty abstractions and one-class-per-file layering without a use case.

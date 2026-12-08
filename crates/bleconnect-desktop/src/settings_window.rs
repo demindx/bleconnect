@@ -1,21 +1,27 @@
 //! Material Design 3 desktop window (`egui` / `eframe`).
 //!
+//! Shares the exact same Material 3 color system, 4-tab information
+//! architecture (`Overview`, `Files`, `Devices`, `Settings`), and geometric
+//! iconography as the native Kotlin Android app (`BleConnectUi.kt`).
 //! Renders `AppSnapshot` from `AppController` and dispatches user actions back
 //! to `AppController` on the Tokio runtime; never imports BlueZ directly.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bleconnect_core::ports::{ConnectionState, TransferDirection};
+use bleconnect_core::ports::{ConnectionState, TransferDirection, TransferPhase, TransferProgress};
 use bleconnect_core::presentation::{AppController, AppSnapshot};
 use bleconnect_linux::filesystem::{LocalFileSinkFactory, LocalFileSource};
-use eframe::egui::{self, Frame, Margin, RichText, Rounding, Stroke};
+use eframe::egui::{self, Frame, Margin, RichText, Rounding, Sense, Stroke};
 use tokio::runtime::Handle;
+use tokio::sync::watch;
 
 use crate::theme::{
-    apply_m3_theme, m3_card, m3_filled_button, m3_outlined_button, m3_status_chip, m3_switch,
-    m3_tonal_button, M3Palette,
+    apply_m3_theme, format_bytes, m3_card, m3_divider, m3_filled_button, m3_icon, m3_icon_badge,
+    m3_nav_item, m3_outlined_button, m3_progress_bar, m3_status_pill, m3_switch, m3_tinted_card,
+    m3_tonal_button, M3Icon, M3Palette,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,9 +32,39 @@ enum NavTab {
     Settings,
 }
 
+impl NavTab {
+    fn title(self) -> &'static str {
+        match self {
+            NavTab::Overview => "Overview",
+            NavTab::Files => "Files",
+            NavTab::Devices => "Devices",
+            NavTab::Settings => "Settings",
+        }
+    }
+
+    fn subtitle(self) -> &'static str {
+        match self {
+            NavTab::Overview => "Connection status, quick clipboard, and phone finder",
+            NavTab::Files => "Send files to your phone or monitor active transfers",
+            NavTab::Devices => "Manage trusted Bluetooth phones and pair new devices",
+            NavTab::Settings => "Synchronization, appearance, and download preferences",
+        }
+    }
+
+    fn icon(self) -> M3Icon {
+        match self {
+            NavTab::Overview => M3Icon::Overview,
+            NavTab::Files => M3Icon::Files,
+            NavTab::Devices => M3Icon::Devices,
+            NavTab::Settings => M3Icon::Settings,
+        }
+    }
+}
+
 pub struct BleConnectWindow {
     controller: Arc<AppController>,
     runtime: Handle,
+    stop_rx: watch::Receiver<bool>,
     tab: NavTab,
     download_dir_draft: String,
     clipboard_draft: String,
@@ -36,11 +72,16 @@ pub struct BleConnectWindow {
 }
 
 impl BleConnectWindow {
-    pub fn new(controller: Arc<AppController>, runtime: Handle) -> Self {
+    pub fn new(
+        controller: Arc<AppController>,
+        runtime: Handle,
+        stop_rx: watch::Receiver<bool>,
+    ) -> Self {
         let download_dir_draft = controller.snapshot().settings.download_dir;
         Self {
             controller,
             runtime,
+            stop_rx,
             tab: NavTab::Overview,
             download_dir_draft,
             clipboard_draft: String::new(),
@@ -48,70 +89,186 @@ impl BleConnectWindow {
         }
     }
 
-    fn render_nav_rail(&mut self, ui: &mut egui::Ui, p: &M3Palette) {
-        ui.add_space(8.0);
-        ui.label(RichText::new("BLEConnect").strong().size(16.0).color(p.primary));
-        ui.label(RichText::new("RFCOMM").size(11.0).color(p.on_surface_variant));
-        ui.add_space(16.0);
+    fn trigger_send_clipboard(&mut self) {
+        let text = std::mem::take(&mut self.clipboard_draft);
+        if text.is_empty() {
+            return;
+        }
+        let ctrl = Arc::clone(&self.controller);
+        self.runtime.spawn(async move {
+            if let Err(err) = ctrl.send_clipboard_text(&text).await {
+                ctrl.set_error(Some(err.to_string()));
+            } else {
+                ctrl.set_status(Some("Clipboard sent to phone".into()));
+            }
+        });
+    }
 
-        for (tab, label) in [
-            (NavTab::Overview, "Overview"),
-            (NavTab::Files, "Files"),
-            (NavTab::Devices, "Devices"),
-            (NavTab::Settings, "Settings"),
+    fn trigger_send_file(&self, path: PathBuf) {
+        let ctrl = Arc::clone(&self.controller);
+        self.runtime.spawn(async move {
+            match LocalFileSource::open(path).await {
+                Ok(source) => {
+                    if let Err(err) = ctrl.send_file(&source).await {
+                        ctrl.set_error(Some(err.to_string()));
+                    } else {
+                        ctrl.set_status(Some("File sent successfully".into()));
+                    }
+                }
+                Err(err) => ctrl.set_error(Some(err.to_string())),
+            }
+        });
+    }
+
+    fn status_colors(state: ConnectionState, p: &M3Palette) -> (egui::Color32, egui::Color32, egui::Color32) {
+        match state {
+            ConnectionState::Connected => (p.success_container, p.success, p.on_success_container),
+            ConnectionState::Backoff => (p.error_container, p.error, p.on_error_container),
+            _ => (p.secondary_container, p.primary, p.on_secondary_container),
+        }
+    }
+
+    fn render_nav_rail(&mut self, ui: &mut egui::Ui, p: &M3Palette, snap: &AppSnapshot) {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            m3_icon_badge(ui, M3Icon::Bluetooth, p.primary_container, p.on_primary_container, 38.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new("BLEConnect").strong().size(16.0).color(p.on_surface));
+                ui.label(RichText::new("RFCOMM v2").size(11.5).color(p.on_surface_variant));
+            });
+        });
+
+        ui.add_space(20.0);
+
+        for tab in [
+            NavTab::Overview,
+            NavTab::Files,
+            NavTab::Devices,
+            NavTab::Settings,
         ] {
-            let selected = self.tab == tab;
-            let fill = if selected {
-                p.secondary_container
-            } else {
-                egui::Color32::TRANSPARENT
-            };
-            let fg = if selected {
-                p.on_secondary_container
-            } else {
-                p.on_surface_variant
-            };
-            let btn = egui::Button::new(RichText::new(label).color(fg).strong())
-                .fill(fill)
-                .stroke(Stroke::NONE)
-                .rounding(Rounding::same(20.0))
-                .min_size(egui::vec2(132.0, 36.0));
-            if ui.add(btn).clicked() {
+            if m3_nav_item(ui, p, tab.icon(), tab.title(), self.tab == tab).clicked() {
                 self.tab = tab;
             }
+            ui.add_space(2.0);
         }
+
+        // Pin live connection badge to the bottom of the navigation rail.
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+            ui.add_space(4.0);
+            let (bg, dot, fg) = Self::status_colors(snap.connection_state, p);
+            Frame::none()
+                .fill(p.surface_container)
+                .rounding(Rounding::same(16.0))
+                .inner_margin(Margin::same(12.0))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    m3_status_pill(ui, bg, dot, fg, snap.connection_state.label());
+                    ui.add_space(6.0);
+                    let peer_line = snap
+                        .peer
+                        .as_ref()
+                        .map(|peer| peer.name.as_str())
+                        .unwrap_or("No phone connected");
+                    ui.label(
+                        RichText::new(peer_line)
+                            .size(12.0)
+                            .color(p.on_surface_variant),
+                    );
+                });
+        });
+    }
+
+    fn render_active_transfer_card(&self, ui: &mut egui::Ui, p: &M3Palette, tx: &TransferProgress) {
+        m3_card(ui, p, |ui| {
+            let (dir_label, icon) = match tx.direction {
+                TransferDirection::Send => ("Sending file", M3Icon::Upload),
+                TransferDirection::Receive => ("Receiving file", M3Icon::Download),
+            };
+            let pct = if tx.total_bytes > 0 {
+                (tx.bytes_transferred as f32) / (tx.total_bytes as f32)
+            } else {
+                0.0
+            };
+
+            ui.horizontal(|ui| {
+                m3_icon_badge(ui, icon, p.primary_container, p.on_primary_container, 40.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new(&tx.name).strong().size(15.0));
+                    ui.label(
+                        RichText::new(format!(
+                            "{dir_label} · {} / {} ({:.0}%)",
+                            format_bytes(tx.bytes_transferred),
+                            format_bytes(tx.total_bytes),
+                            pct * 100.0
+                        ))
+                        .size(12.5)
+                        .color(p.on_surface_variant),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if m3_outlined_button(ui, p, "Cancel", true).clicked() {
+                        let ctrl = Arc::clone(&self.controller);
+                        self.runtime.spawn(async move {
+                            ctrl.cancel_transfer().await;
+                        });
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            m3_progress_bar(ui, p, pct);
+        });
     }
 
     fn render_overview(&mut self, ui: &mut egui::Ui, p: &M3Palette, snap: &AppSnapshot) {
         let connected = snap.connection_state == ConnectionState::Connected;
+        let (pill_bg, pill_dot, pill_fg) = Self::status_colors(snap.connection_state, p);
 
-        m3_card(ui, p, |ui| {
+        // Hero Connection Card
+        let (hero_fill, hero_border, badge_bg, badge_fg) = if connected {
+            (
+                p.surface_container_high,
+                p.success.linear_multiply(0.35),
+                p.success_container,
+                p.on_success_container,
+            )
+        } else {
+            (
+                p.surface_container_high,
+                p.outline_variant.linear_multiply(0.6),
+                p.primary_container,
+                p.on_primary_container,
+            )
+        };
+
+        m3_tinted_card(ui, hero_fill, hero_border, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Connection").strong().size(18.0));
+                m3_icon_badge(ui, M3Icon::Bluetooth, badge_bg, badge_fg, 44.0);
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let title = snap
+                        .peer
+                        .as_ref()
+                        .map(|peer| peer.name.as_str())
+                        .unwrap_or("Waiting for phone");
+                    ui.label(RichText::new(title).strong().size(18.0).color(p.on_surface));
+                    let subtitle = snap
+                        .peer
+                        .as_ref()
+                        .map(|peer| format!("{} · Bluetooth RFCOMM v2", peer.address))
+                        .unwrap_or_else(|| {
+                            "Open BLEConnect on your paired Android phone to connect".to_string()
+                        });
+                    ui.label(RichText::new(subtitle).size(13.0).color(p.on_surface_variant));
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (bg, fg) = match snap.connection_state {
-                        ConnectionState::Connected => {
-                            (p.success_container, p.on_success_container)
-                        }
-                        ConnectionState::Backoff => (p.error_container, p.on_error_container),
-                        _ => (p.secondary_container, p.on_secondary_container),
-                    };
-                    m3_status_chip(ui, bg, fg, snap.connection_state.label());
+                    m3_status_pill(ui, pill_bg, pill_dot, pill_fg, snap.connection_state.label());
                 });
             });
-            ui.add_space(6.0);
-            if let Some(ref peer) = snap.peer {
-                ui.label(
-                    RichText::new(format!("{} ({})", peer.name, peer.address))
-                        .color(p.on_surface_variant),
-                );
-            } else {
-                ui.label(
-                    RichText::new("Waiting for your paired Android phone to connect over RFCOMM.")
-                        .color(p.on_surface_variant),
-                );
-            }
-            ui.add_space(10.0);
+
+            ui.add_space(14.0);
             ui.horizontal(|ui| {
                 if m3_filled_button(ui, p, "Find phone", connected).clicked() {
                     let ctrl = Arc::clone(&self.controller);
@@ -129,41 +286,73 @@ impl BleConnectWindow {
                         let _ = ctrl.stop_find_phone().await;
                     });
                 }
+                if m3_outlined_button(ui, p, "Send file", connected).clicked() {
+                    self.tab = NavTab::Files;
+                }
             });
         });
 
+        if let Some(ref tx) = snap.active_transfer {
+            ui.add_space(12.0);
+            self.render_active_transfer_card(ui, p, tx);
+        }
+
+        // Quick Clipboard Card
         ui.add_space(12.0);
         m3_card(ui, p, |ui| {
-            ui.label(RichText::new("Quick clipboard").strong().size(16.0));
-            ui.label(
-                RichText::new("Local clipboard syncs automatically when enabled. You can also push text manually:")
-                    .size(12.5)
-                    .color(p.on_surface_variant),
-            );
-            ui.add_space(6.0);
+            let mut clip_enabled = snap.settings.clipboard_enabled;
             ui.horizontal(|ui| {
-                ui.add(
+                m3_icon_badge(
+                    ui,
+                    M3Icon::Clipboard,
+                    p.secondary_container,
+                    p.on_secondary_container,
+                    40.0,
+                );
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new("Clipboard sync").strong().size(16.0));
+                    ui.label(
+                        RichText::new(if clip_enabled {
+                            "Automatic sync is on · push text manually below"
+                        } else {
+                            "Automatic sync is paused"
+                        })
+                        .size(12.5)
+                        .color(p.on_surface_variant),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if m3_switch(ui, p, &mut clip_enabled).changed() {
+                        let ctrl = Arc::clone(&self.controller);
+                        self.runtime.spawn(async move {
+                            let _ = ctrl.toggle_clipboard(clip_enabled).await;
+                        });
+                    }
+                });
+            });
+
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let edit = ui.add(
                     egui::TextEdit::singleline(&mut self.clipboard_draft)
                         .hint_text("Type or paste text to send to phone...")
-                        .desired_width(ui.available_width() - 96.0),
+                        .margin(Margin::symmetric(12.0, 10.0))
+                        .desired_width((ui.available_width() - 96.0).max(120.0)),
                 );
-                if m3_filled_button(
+                let enter_pressed = edit.lost_focus()
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    && connected
+                    && !self.clipboard_draft.is_empty();
+                let clicked = m3_filled_button(
                     ui,
                     p,
                     "Send",
                     connected && !self.clipboard_draft.is_empty(),
                 )
-                .clicked()
-                {
-                    let text = std::mem::take(&mut self.clipboard_draft);
-                    let ctrl = Arc::clone(&self.controller);
-                    self.runtime.spawn(async move {
-                        if let Err(err) = ctrl.send_clipboard_text(&text).await {
-                            ctrl.set_error(Some(err.to_string()));
-                        } else {
-                            ctrl.set_status(Some("Clipboard sent to phone".into()));
-                        }
-                    });
+                .clicked();
+                if enter_pressed || clicked {
+                    self.trigger_send_clipboard();
                 }
             });
         });
@@ -173,13 +362,32 @@ impl BleConnectWindow {
         let connected = snap.connection_state == ConnectionState::Connected;
 
         m3_card(ui, p, |ui| {
-            ui.label(RichText::new("Send file to phone").strong().size(18.0));
-            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                m3_icon_badge(
+                    ui,
+                    M3Icon::Upload,
+                    p.primary_container,
+                    p.on_primary_container,
+                    40.0,
+                );
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new("Send file to phone").strong().size(16.0));
+                    ui.label(
+                        RichText::new("Choose a file or drag and drop one onto this window")
+                            .size(12.5)
+                            .color(p.on_surface_variant),
+                    );
+                });
+            });
+
+            ui.add_space(12.0);
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.file_path_draft)
                         .hint_text("/path/to/file")
-                        .desired_width(ui.available_width() - 190.0),
+                        .margin(Margin::symmetric(12.0, 10.0))
+                        .desired_width((ui.available_width() - 196.0).max(120.0)),
                 );
                 if m3_outlined_button(ui, p, "Browse", true).clicked() {
                     if let Some(picked) = pick_file_dialog() {
@@ -195,85 +403,99 @@ impl BleConnectWindow {
                 .clicked()
                 {
                     let path = PathBuf::from(self.file_path_draft.trim());
-                    let ctrl = Arc::clone(&self.controller);
-                    self.runtime.spawn(async move {
-                        match LocalFileSource::open(path).await {
-                            Ok(source) => {
-                                if let Err(err) = ctrl.send_file(&source).await {
-                                    ctrl.set_error(Some(err.to_string()));
-                                } else {
-                                    ctrl.set_status(Some("File sent successfully".into()));
-                                }
-                            }
-                            Err(err) => ctrl.set_error(Some(err.to_string())),
-                        }
-                    });
+                    self.trigger_send_file(path);
                 }
             });
-            ui.add_space(6.0);
-            if m3_tonal_button(ui, p, "Open Downloads folder", true).clicked() {
-                let dir = LocalFileSinkFactory::expand_tilde(&snap.settings.download_dir);
-                let _ = std::fs::create_dir_all(&dir);
-                let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
-            }
+
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if m3_tonal_button(ui, p, "Open Downloads folder", true).clicked() {
+                    let dir = LocalFileSinkFactory::expand_tilde(&snap.settings.download_dir);
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+                }
+                ui.label(
+                    RichText::new(&snap.settings.download_dir)
+                        .size(12.0)
+                        .color(p.on_surface_variant),
+                );
+            });
         });
 
         if let Some(ref tx) = snap.active_transfer {
             ui.add_space(12.0);
-            m3_card(ui, p, |ui| {
-                let dir_label = match tx.direction {
-                    TransferDirection::Send => "Sending",
-                    TransferDirection::Receive => "Receiving",
-                };
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{dir_label}: {}", tx.name)).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if m3_outlined_button(ui, p, "Cancel", true).clicked() {
-                            let ctrl = Arc::clone(&self.controller);
-                            self.runtime.spawn(async move {
-                                ctrl.cancel_transfer().await;
-                            });
-                        }
-                    });
-                });
-                let pct = if tx.total_bytes > 0 {
-                    (tx.bytes_transferred as f32) / (tx.total_bytes as f32)
-                } else {
-                    0.0
-                };
-                ui.add(egui::ProgressBar::new(pct).show_percentage());
-                ui.label(
-                    RichText::new(format!(
-                        "{} / {} bytes",
-                        tx.bytes_transferred, tx.total_bytes
-                    ))
-                    .size(12.0)
-                    .color(p.on_surface_variant),
-                );
-            });
+            self.render_active_transfer_card(ui, p, tx);
         }
 
         ui.add_space(12.0);
         m3_card(ui, p, |ui| {
             ui.label(RichText::new("Recent transfers").strong().size(16.0));
+            ui.add_space(8.0);
             if snap.recent_transfers.is_empty() {
-                ui.label(
-                    RichText::new("No transfers yet in this session.").color(p.on_surface_variant),
-                );
+                ui.horizontal(|ui| {
+                    m3_icon(ui, M3Icon::FolderOpen, 20.0, p.on_surface_variant);
+                    ui.label(
+                        RichText::new("No transfers yet in this session.")
+                            .size(13.0)
+                            .color(p.on_surface_variant),
+                    );
+                });
             } else {
-                for item in &snap.recent_transfers {
+                for (idx, item) in snap.recent_transfers.iter().enumerate() {
+                    if idx > 0 {
+                        ui.add_space(6.0);
+                        m3_divider(ui, p);
+                        ui.add_space(6.0);
+                    }
                     ui.horizontal(|ui| {
-                        let arrow = match item.direction {
-                            TransferDirection::Send => "↑",
-                            TransferDirection::Receive => "↓",
+                        let (icon, dir_text) = match item.direction {
+                            TransferDirection::Send => (M3Icon::Upload, "Sent"),
+                            TransferDirection::Receive => (M3Icon::Download, "Received"),
                         };
-                        ui.label(format!("{arrow} {}", item.name));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        m3_icon_badge(
+                            ui,
+                            icon,
+                            p.surface_container_high,
+                            p.primary,
+                            34.0,
+                        );
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(RichText::new(&item.name).strong().size(13.5));
                             ui.label(
-                                RichText::new(format!("{:?}", item.phase))
-                                    .color(p.on_surface_variant)
-                                    .size(12.0),
+                                RichText::new(format!(
+                                    "{dir_text} · {}",
+                                    format_bytes(item.total_bytes)
+                                ))
+                                .size(12.0)
+                                .color(p.on_surface_variant),
                             );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let (bg, dot, fg, label) = match item.phase {
+                                TransferPhase::Completed => (
+                                    p.success_container,
+                                    p.success,
+                                    p.on_success_container,
+                                    "Completed",
+                                ),
+                                TransferPhase::Failed => {
+                                    (p.error_container, p.error, p.on_error_container, "Failed")
+                                }
+                                TransferPhase::Cancelled => (
+                                    p.secondary_container,
+                                    p.outline,
+                                    p.on_secondary_container,
+                                    "Canceled",
+                                ),
+                                _ => (
+                                    p.primary_container,
+                                    p.primary,
+                                    p.on_primary_container,
+                                    "Active",
+                                ),
+                            };
+                            m3_status_pill(ui, bg, dot, fg, label);
                         });
                     });
                 }
@@ -282,18 +504,56 @@ impl BleConnectWindow {
     }
 
     fn render_devices(&mut self, ui: &mut egui::Ui, p: &M3Palette, snap: &AppSnapshot) {
+        let active_addr = snap.peer.as_ref().map(|peer| peer.address.as_str());
+
         m3_card(ui, p, |ui| {
-            ui.label(RichText::new("Trusted devices").strong().size(18.0));
-            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                m3_icon_badge(
+                    ui,
+                    M3Icon::Devices,
+                    p.primary_container,
+                    p.on_primary_container,
+                    40.0,
+                );
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new("Trusted devices").strong().size(16.0));
+                    ui.label(
+                        RichText::new("Only trusted Bluetooth phones can connect over RFCOMM")
+                            .size(12.5)
+                            .color(p.on_surface_variant),
+                    );
+                });
+            });
+
+            ui.add_space(12.0);
             if snap.trusted_devices.is_empty() {
                 ui.label(
-                    RichText::new("No trusted devices yet. Scan below or use `bleconnect pair`.")
+                    RichText::new("No trusted devices yet. Scan below or run `bleconnect pair`.")
+                        .size(13.0)
                         .color(p.on_surface_variant),
                 );
             } else {
-                for peer in &snap.trusted_devices {
+                for (idx, peer) in snap.trusted_devices.iter().enumerate() {
+                    if idx > 0 {
+                        ui.add_space(6.0);
+                        m3_divider(ui, p);
+                        ui.add_space(6.0);
+                    }
+                    let is_active = active_addr
+                        .map(|a| a.eq_ignore_ascii_case(&peer.address))
+                        .unwrap_or(false)
+                        && snap.connection_state == ConnectionState::Connected;
                     ui.horizontal(|ui| {
-                        ui.label(format!("{} ({})", peer.name, peer.address));
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(RichText::new(&peer.name).strong().size(14.5));
+                            ui.label(
+                                RichText::new(&peer.address)
+                                    .size(12.0)
+                                    .color(p.on_surface_variant),
+                            );
+                        });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if m3_outlined_button(ui, p, "Forget", true).clicked() {
                                 let addr = peer.address.clone();
@@ -301,6 +561,15 @@ impl BleConnectWindow {
                                 self.runtime.spawn(async move {
                                     let _ = ctrl.forget_device(&addr).await;
                                 });
+                            }
+                            if is_active {
+                                m3_status_pill(
+                                    ui,
+                                    p.success_container,
+                                    p.success,
+                                    p.on_success_container,
+                                    "Connected",
+                                );
                             }
                         });
                     });
@@ -311,7 +580,22 @@ impl BleConnectWindow {
         ui.add_space(12.0);
         m3_card(ui, p, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Discover nearby Bluetooth devices").strong().size(16.0));
+                m3_icon_badge(
+                    ui,
+                    M3Icon::Refresh,
+                    p.secondary_container,
+                    p.on_secondary_container,
+                    40.0,
+                );
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new("Discover nearby devices").strong().size(16.0));
+                    ui.label(
+                        RichText::new("Scan for Bluetooth devices in pairing mode")
+                            .size(12.5)
+                            .color(p.on_surface_variant),
+                    );
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let label = if snap.discovering { "Scanning..." } else { "Scan" };
                     if m3_tonal_button(ui, p, label, !snap.discovering).clicked() {
@@ -322,34 +606,58 @@ impl BleConnectWindow {
                     }
                 });
             });
-            ui.add_space(6.0);
-            for dev in &snap.discovered_devices {
-                ui.horizontal(|ui| {
-                    ui.label(format!("{} ({})", dev.name, dev.address));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if m3_filled_button(ui, p, "Pair & Trust", true).clicked() {
-                            let addr = dev.address.clone();
-                            let ctrl = Arc::clone(&self.controller);
-                            self.runtime.spawn(async move {
-                                if let Err(err) = ctrl.pair_device(&addr).await {
-                                    ctrl.set_error(Some(err.to_string()));
-                                }
-                            });
-                        }
+
+            if !snap.discovered_devices.is_empty() {
+                ui.add_space(12.0);
+                for (idx, dev) in snap.discovered_devices.iter().enumerate() {
+                    if idx > 0 {
+                        ui.add_space(6.0);
+                        m3_divider(ui, p);
+                        ui.add_space(6.0);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(RichText::new(&dev.name).strong().size(14.0));
+                            ui.label(
+                                RichText::new(&dev.address)
+                                    .size(12.0)
+                                    .color(p.on_surface_variant),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if m3_filled_button(ui, p, "Pair & Trust", true).clicked() {
+                                let addr = dev.address.clone();
+                                let ctrl = Arc::clone(&self.controller);
+                                self.runtime.spawn(async move {
+                                    if let Err(err) = ctrl.pair_device(&addr).await {
+                                        ctrl.set_error(Some(err.to_string()));
+                                    }
+                                });
+                            }
+                        });
                     });
-                });
+                }
             }
         });
     }
 
     fn render_settings(&mut self, ui: &mut egui::Ui, p: &M3Palette, snap: &AppSnapshot) {
         m3_card(ui, p, |ui| {
-            ui.label(RichText::new("Preferences").strong().size(18.0));
-            ui.add_space(8.0);
+            ui.label(RichText::new("General").strong().size(16.0));
+            ui.add_space(10.0);
 
             let mut clip_enabled = snap.settings.clipboard_enabled;
             ui.horizontal(|ui| {
-                ui.label("Clipboard synchronization");
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new("Clipboard synchronization").strong().size(14.0));
+                    ui.label(
+                        RichText::new("Sync copied text bidirectionally over RFCOMM")
+                            .size(12.0)
+                            .color(p.on_surface_variant),
+                    );
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if m3_switch(ui, p, &mut clip_enabled).changed() {
                         let ctrl = Arc::clone(&self.controller);
@@ -360,9 +668,21 @@ impl BleConnectWindow {
                 });
             });
 
+            ui.add_space(8.0);
+            m3_divider(ui, p);
+            ui.add_space(8.0);
+
             let mut autostart = snap.settings.autostart;
             ui.horizontal(|ui| {
-                ui.label("Start automatically on login");
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new("Start automatically on login").strong().size(14.0));
+                    ui.label(
+                        RichText::new("Launch BLEConnect tray service with your desktop session")
+                            .size(12.0)
+                            .color(p.on_surface_variant),
+                    );
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if m3_switch(ui, p, &mut autostart).changed() {
                         let ctrl = Arc::clone(&self.controller);
@@ -373,22 +693,43 @@ impl BleConnectWindow {
                 });
             });
 
+            ui.add_space(8.0);
+            m3_divider(ui, p);
+            ui.add_space(8.0);
+
             let mut dark = snap.dark_theme;
             ui.horizontal(|ui| {
-                ui.label("Dark theme (Material 3)");
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new("Dark theme").strong().size(14.0));
+                    ui.label(
+                        RichText::new("Material Design 3 tonal palette matching Android")
+                            .size(12.0)
+                            .color(p.on_surface_variant),
+                    );
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if m3_switch(ui, p, &mut dark).changed() {
                         self.controller.toggle_theme();
                     }
                 });
             });
+        });
 
+        ui.add_space(12.0);
+        m3_card(ui, p, |ui| {
+            ui.label(RichText::new("Storage").strong().size(16.0));
+            ui.label(
+                RichText::new("Files received from your phone are saved here")
+                    .size(12.5)
+                    .color(p.on_surface_variant),
+            );
             ui.add_space(10.0);
-            ui.label(RichText::new("Download folder").strong());
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.download_dir_draft)
-                        .desired_width(ui.available_width() - 96.0),
+                        .margin(Margin::symmetric(12.0, 10.0))
+                        .desired_width((ui.available_width() - 96.0).max(120.0)),
                 );
                 if m3_filled_button(ui, p, "Save", true).clicked() {
                     let dir = self.download_dir_draft.clone();
@@ -404,54 +745,133 @@ impl BleConnectWindow {
             });
         });
     }
+
+    fn render_banner(
+        &self,
+        ui: &mut egui::Ui,
+        bg: egui::Color32,
+        fg: egui::Color32,
+        text: &str,
+        is_error: bool,
+    ) {
+        Frame::none()
+            .fill(bg)
+            .rounding(Rounding::same(14.0))
+            .inner_margin(Margin::symmetric(14.0, 10.0))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(text).color(fg).strong().size(13.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (rect, resp) =
+                            ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
+                        if resp.hovered() {
+                            ui.painter().circle_filled(
+                                rect.center(),
+                                12.0,
+                                fg.linear_multiply(0.14),
+                            );
+                        }
+                        crate::theme::paint_icon(
+                            ui.painter(),
+                            egui::Rect::from_center_size(rect.center(), egui::vec2(14.0, 14.0)),
+                            M3Icon::Close,
+                            fg,
+                        );
+                        if resp.clicked() {
+                            if is_error {
+                                self.controller.set_error(None);
+                            } else {
+                                self.controller.set_status(None);
+                            }
+                        }
+                    });
+                });
+            });
+    }
 }
 
 impl eframe::App for BleConnectWindow {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if *self.stop_rx.borrow() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         ctx.request_repaint_after(Duration::from_millis(250));
+
+        // Handle drag-and-drop files onto the window.
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path.clone())
+                .collect()
+        });
+        if let Some(first) = dropped.into_iter().next() {
+            self.file_path_draft = first.display().to_string();
+            self.tab = NavTab::Files;
+            self.controller
+                .set_status(Some(format!("Selected file: {}", first.display())));
+        }
+
         let snap = self.controller.snapshot();
         let palette = apply_m3_theme(ctx, snap.dark_theme);
 
         egui::SidePanel::left("m3_nav_rail")
             .resizable(false)
-            .exact_width(164.0)
+            .exact_width(196.0)
             .frame(
                 Frame::none()
                     .fill(palette.surface_container_low)
-                    .stroke(Stroke::new(1.0_f32, palette.outline_variant))
-                    .inner_margin(Margin::same(12.0)),
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        palette.outline_variant.linear_multiply(0.5),
+                    ))
+                    .inner_margin(Margin::same(14.0)),
             )
             .show(ctx, |ui| {
-                self.render_nav_rail(ui, &palette);
+                self.render_nav_rail(ui, &palette, &snap);
             });
 
         egui::CentralPanel::default()
             .frame(
                 Frame::none()
                     .fill(palette.surface)
-                    .inner_margin(Margin::same(20.0)),
+                    .inner_margin(Margin::symmetric(24.0, 20.0)),
             )
             .show(ctx, |ui| {
+                // Consistent M3 Page Header
+                ui.label(
+                    RichText::new(self.tab.title())
+                        .strong()
+                        .size(24.0)
+                        .color(palette.on_surface),
+                );
+                ui.label(
+                    RichText::new(self.tab.subtitle())
+                        .size(13.0)
+                        .color(palette.on_surface_variant),
+                );
+                ui.add_space(14.0);
+
                 if let Some(ref err) = snap.last_error {
-                    Frame::none()
-                        .fill(palette.error_container)
-                        .rounding(Rounding::same(12.0))
-                        .inner_margin(Margin::symmetric(12.0, 8.0))
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.label(RichText::new(err).color(palette.on_error_container));
-                        });
-                    ui.add_space(10.0);
+                    self.render_banner(
+                        ui,
+                        palette.error_container,
+                        palette.on_error_container,
+                        err,
+                        true,
+                    );
+                    ui.add_space(12.0);
                 } else if let Some(ref status) = snap.last_status {
-                    Frame::none()
-                        .fill(palette.primary_container)
-                        .rounding(Rounding::same(12.0))
-                        .inner_margin(Margin::symmetric(12.0, 8.0))
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.label(RichText::new(status).color(palette.on_primary_container));
-                        });
-                    ui.add_space(10.0);
+                    self.render_banner(
+                        ui,
+                        palette.primary_container,
+                        palette.on_primary_container,
+                        status,
+                        false,
+                    );
+                    ui.add_space(12.0);
                 }
 
                 egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
@@ -481,17 +901,70 @@ fn pick_file_dialog() -> Option<String> {
     None
 }
 
-pub fn run_settings_window(controller: Arc<AppController>, runtime: Handle) -> eframe::Result<()> {
+/// Spawn the Material 3 `egui` window on a dedicated short-lived OS thread.
+///
+/// Pattern: Isolated UI Thread (`with_any_thread`)
+/// Where: crates/bleconnect-desktop/src/settings_window.rs
+/// Why: `eframe` 0.29 caches its `winit::EventLoop` in a `thread_local!` when
+///      `run_and_return` is enabled. On Wayland (e.g. Niri), `winit::Window::drop`
+///      defers `xdg_toplevel` destruction to the next event-loop tick, which never
+///      runs after `run_app_on_demand` returns, leaving a frozen window that ignores
+///      `Win+Q`. Running each window session on a fresh OS thread guarantees the
+///      `thread_local!` `EventLoop` and its Wayland connection are dropped on close,
+///      destroying the surface immediately while keeping the tray process alive.
+/// Rejected alternative: calling `eframe::run_native` repeatedly on the main thread
+///      (leaves a zombie Wayland surface after `CloseRequested`).
+pub fn spawn_settings_window(
+    controller: Arc<AppController>,
+    runtime: Handle,
+    stop_rx: watch::Receiver<bool>,
+    window_open: Arc<AtomicBool>,
+) {
+    if window_open
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
+    let spawn_res = std::thread::Builder::new()
+        .name("bleconnect-ui".into())
+        .spawn(move || {
+            let res = run_settings_window(controller, runtime, stop_rx);
+            window_open.store(false, Ordering::SeqCst);
+            if let Err(err) = res {
+                tracing::error!("window error: {err}");
+            }
+        });
+    if let Err(err) = spawn_res {
+        tracing::error!("failed to spawn UI thread: {err}");
+    }
+}
+
+pub fn run_settings_window(
+    controller: Arc<AppController>,
+    runtime: Handle,
+    stop_rx: watch::Receiver<bool>,
+) -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([680.0, 480.0])
-            .with_min_inner_size([560.0, 400.0])
+            .with_inner_size([760.0, 540.0])
+            .with_min_inner_size([620.0, 440.0])
             .with_title("BLEConnect"),
+        event_loop_builder: Some(Box::new(|builder| {
+            #[cfg(target_os = "linux")]
+            {
+                use winit::platform::wayland::EventLoopBuilderExtWayland;
+                use winit::platform::x11::EventLoopBuilderExtX11;
+                EventLoopBuilderExtWayland::with_any_thread(builder, true);
+                EventLoopBuilderExtX11::with_any_thread(builder, true);
+            }
+        })),
         ..Default::default()
     };
     eframe::run_native(
         "BLEConnect",
         options,
-        Box::new(move |_cc| Ok(Box::new(BleConnectWindow::new(controller, runtime)))),
+        Box::new(move |_cc| Ok(Box::new(BleConnectWindow::new(controller, runtime, stop_rx)))),
     )
 }

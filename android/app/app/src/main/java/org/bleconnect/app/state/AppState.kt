@@ -7,19 +7,21 @@ import kotlinx.coroutines.flow.update
 import org.bleconnect.app.transfer.ClipboardSendOutcome
 import org.bleconnect.app.transfer.TransferProgress
 
-enum class ConnectionStatus { OFFLINE, ADVERTISING, CONNECTED, ERROR }
+enum class ConnectionStatus { OFFLINE, CONNECTING, CONNECTED, ERROR }
+
+data class BondedPeer(val address: String, val name: String)
 
 data class LogEntry(val timeMs: Long, val tag: String, val message: String)
 
 /**
  * Pattern: Observer (StateFlow)
- * Where: state/AppState.kt (this file); collected by the Compose UI and by
- *        service/BleConnectService.kt for the notification.
- * Why: the UI, the foreground service, and the session share one process, so
- *      coroutine flows deliver state without polling, without a Binder, and
- *      without an event bus; every writer is a single session thread.
- * Rejected alternative: binding the Activity to the service with a Binder or
- *     broadcasting updates - both add IPC machinery for a same-process app.
+ * Where: state/AppState.kt (this file); collected by the Compose Material 3 UI
+ *        and by service/BleConnectService.kt for the notification.
+ * Why: the UI, the foreground service, and the RFCOMM session share one process,
+ *      so coroutine flows deliver state without polling, without a Binder, and
+ *      without an event bus.
+ * Rejected alternative: binding the Activity to the service with a Binder -
+ *     adds IPC machinery for a same-process app.
  */
 class AppState {
     private val _connection = MutableStateFlow(ConnectionStatus.OFFLINE)
@@ -33,6 +35,15 @@ class AppState {
 
     private val _peerAddress = MutableStateFlow<String?>(null)
     val peerAddress: StateFlow<String?> = _peerAddress.asStateFlow()
+
+    private val _peerName = MutableStateFlow<String?>(null)
+    val peerName: StateFlow<String?> = _peerName.asStateFlow()
+
+    private val _selectedPeerAddress = MutableStateFlow<String?>(null)
+    val selectedPeerAddress: StateFlow<String?> = _selectedPeerAddress.asStateFlow()
+
+    private val _bondedPeers = MutableStateFlow<List<BondedPeer>>(emptyList())
+    val bondedPeers: StateFlow<List<BondedPeer>> = _bondedPeers.asStateFlow()
 
     private val _clipboardOutcome = MutableStateFlow<ClipboardSendOutcome?>(null)
     val clipboardOutcome: StateFlow<ClipboardSendOutcome?> = _clipboardOutcome.asStateFlow()
@@ -64,8 +75,17 @@ class AppState {
         _clipboardEnabled.value = enabled
     }
 
-    fun setPeer(address: String?) {
+    fun setPeer(address: String?, name: String? = null) {
         _peerAddress.value = address
+        _peerName.value = name
+    }
+
+    fun setSelectedPeer(address: String?) {
+        _selectedPeerAddress.value = address
+    }
+
+    fun setBondedPeers(peers: List<BondedPeer>) {
+        _bondedPeers.value = peers
     }
 
     fun setClipboardOutcome(outcome: ClipboardSendOutcome?) {
@@ -80,7 +100,6 @@ class AppState {
         _findPhoneRinging.value = ringing
     }
 
-    /** Surface a specification section 14 error code in the UI. */
     fun setError(code: String) {
         _lastError.value = code
     }
@@ -93,10 +112,6 @@ class AppState {
         _sessionReady.value = ready
     }
 
-    /**
-     * Append a log line. Callers must never pass clipboard text, file
-     * contents, or file names (specification 15.2).
-     */
     fun log(tag: String, message: String) {
         _log.update { current ->
             val next = current + LogEntry(System.currentTimeMillis(), tag, message)

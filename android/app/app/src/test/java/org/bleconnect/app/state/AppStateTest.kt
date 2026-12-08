@@ -59,8 +59,8 @@ class AppStateTest {
     fun connectionStatesRoundTrip() {
         val state = AppState()
         assertEquals(ConnectionStatus.OFFLINE, state.connection.value)
-        state.setConnection(ConnectionStatus.ADVERTISING)
-        assertEquals(ConnectionStatus.ADVERTISING, state.connection.value)
+        state.setConnection(ConnectionStatus.CONNECTING)
+        assertEquals(ConnectionStatus.CONNECTING, state.connection.value)
         state.setConnection(ConnectionStatus.CONNECTED)
         assertEquals(ConnectionStatus.CONNECTED, state.connection.value)
     }

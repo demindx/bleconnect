@@ -9,17 +9,16 @@
         android:name="android.permission.BLUETOOTH_ADMIN"
         android:maxSdkVersion="30" />
 
-    <!-- Android 12+ runtime Bluetooth permissions. The app is a peripheral and
-         never scans, so BLUETOOTH_SCAN is intentionally not declared. -->
+    <!-- Android 12+ runtime Bluetooth permission (RFCOMM client to bonded PC only;
+         no BLUETOOTH_SCAN or BLUETOOTH_ADVERTISE needed). -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
 
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
 
     <uses-feature
-        android:name="android.hardware.bluetooth_le"
+        android:name="android.hardware.bluetooth"
         android:required="true" />
 
     <application
@@ -39,6 +38,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".ClipboardSendActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <service
             android:name=".service.BleConnectService"

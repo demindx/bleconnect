@@ -20,6 +20,8 @@ class MainActivity : ComponentActivity() {
                     "permissions",
                     "some Bluetooth permissions were denied",
                 )
+            } else {
+                BleConnectService.start(this)
             }
         }
 
@@ -36,10 +38,9 @@ class MainActivity : ComponentActivity() {
     private fun requestRuntimePermissions() {
         val wanted = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= 31) {
-            for (permission in arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE)) {
-                if (ContextCompat.checkSelfPermission(this, permission) != PackageManager.PERMISSION_GRANTED) {
-                    wanted += permission
-                }
+            val connect = Manifest.permission.BLUETOOTH_CONNECT
+            if (ContextCompat.checkSelfPermission(this, connect) != PackageManager.PERMISSION_GRANTED) {
+                wanted += connect
             }
         }
         if (Build.VERSION.SDK_INT >= 33) {

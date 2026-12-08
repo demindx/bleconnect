@@ -1,6 +1,9 @@
 package org.bleconnect.app.protocol
 
-// Shared message type names. Mirrors src/bleconnect/messages.py.
+// Shared message type names and transport constants. Mirrors bleconnect-core.
+
+const val RFCOMM_SERVICE_UUID = "d37b4a30-8e74-4f36-9a01-7d3a8f7c2b10"
+const val MAX_CLIPBOARD_BYTES = 64 * 1024
 
 const val CLIPBOARD = "clipboard"
 const val HELLO = "hello"

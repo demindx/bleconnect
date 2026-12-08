@@ -156,9 +156,10 @@ See [`android/app/README.md`](android/app/README.md) for more Android-specific d
 
 GitHub Actions automates verification and release packaging:
 
-- **CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):** Runs on every push to `main` and every pull request — executes `cargo test --workspace`, builds the Linux release binary, runs `./gradlew :app:testDebugUnitTest :app:assembleDebug`, and uploads the debug APK artifact.
-- **Releases ([`.github/workflows/release.yml`](.github/workflows/release.yml)):** Triggered automatically when pushing a version tag (`v*`, e.g. `v0.2.0`) or manually via **Run workflow**. Builds and publishes:
+- **CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):** Runs on every push to `main` and every pull request — executes `cargo test --workspace` and release builds on both **Linux** and **Windows**, runs `./gradlew :app:testDebugUnitTest :app:assembleDebug`, and uploads the debug APK artifact.
+- **Releases ([`.github/workflows/release.yml`](.github/workflows/release.yml)):** Triggered automatically when pushing a version tag (`v*`, e.g. `v0.3.0`) or manually via **Run workflow**. Builds and publishes:
   - `bleconnect-linux-x86_64.tar.gz` (stripped Linux release binary)
+  - `bleconnect-windows-x86_64.zip` (Windows `bleconnect.exe` release binary)
   - `bleconnect-android.apk` (Android APK)
   - `SHA256SUMS.txt`
 

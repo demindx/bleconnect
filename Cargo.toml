@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
     "crates/bleconnect-core",
-    "crates/bleconnect-linux",
+    "crates/bleconnect-platform",
     "crates/bleconnect-desktop",
 ]
 

@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use bleconnect_core::ports::{ConnectionState, TransferDirection, TransferPhase, TransferProgress};
 use bleconnect_core::presentation::{AppController, AppSnapshot};
-use bleconnect_linux::filesystem::{LocalFileSinkFactory, LocalFileSource};
+use bleconnect_platform::filesystem::{LocalFileSinkFactory, LocalFileSource};
 use eframe::egui::{self, Frame, Margin, RichText, Rounding, Sense, Stroke};
 use tokio::runtime::Handle;
 use tokio::sync::watch;
@@ -412,7 +412,7 @@ impl BleConnectWindow {
                 if m3_tonal_button(ui, p, "Open Downloads folder", true).clicked() {
                     let dir = LocalFileSinkFactory::expand_tilde(&snap.settings.download_dir);
                     let _ = std::fs::create_dir_all(&dir);
-                    let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+                    open_folder_in_file_manager(&dir);
                 }
                 ui.label(
                     RichText::new(&snap.settings.download_dir)
@@ -884,12 +884,25 @@ impl eframe::App for BleConnectWindow {
     }
 }
 
+fn open_folder_in_file_manager(dir: &std::path::Path) {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer").arg(dir).spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+    }
+}
+
 fn pick_file_dialog() -> Option<String> {
-    for (cmd, args) in [
-        ("zenity", vec!["--file-selection"]),
-        ("kdialog", vec!["--getopenfilename"]),
-    ] {
-        if let Ok(out) = std::process::Command::new(cmd).args(args).output() {
+    #[cfg(target_os = "windows")]
+    {
+        let script = "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.OpenFileDialog; if ($f.ShowDialog() -eq 'OK') { Write-Output $f.FileName }";
+        if let Ok(out) = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .output()
+        {
             if out.status.success() {
                 let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
                 if !s.is_empty() {
@@ -897,8 +910,25 @@ fn pick_file_dialog() -> Option<String> {
                 }
             }
         }
+        None
     }
-    None
+    #[cfg(not(target_os = "windows"))]
+    {
+        for (cmd, args) in [
+            ("zenity", vec!["--file-selection"]),
+            ("kdialog", vec!["--getopenfilename"]),
+        ] {
+            if let Ok(out) = std::process::Command::new(cmd).args(args).output() {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    if !s.is_empty() {
+                        return Some(s);
+                    }
+                }
+            }
+        }
+        None
+    }
 }
 
 /// Spawn the Material 3 `egui` window on a dedicated short-lived OS thread.
@@ -958,6 +988,11 @@ pub fn run_settings_window(
                 use winit::platform::x11::EventLoopBuilderExtX11;
                 EventLoopBuilderExtWayland::with_any_thread(builder, true);
                 EventLoopBuilderExtX11::with_any_thread(builder, true);
+            }
+            #[cfg(target_os = "windows")]
+            {
+                use winit::platform::windows::EventLoopBuilderExtWindows;
+                EventLoopBuilderExtWindows::with_any_thread(builder, true);
             }
         })),
         ..Default::default()

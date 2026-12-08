@@ -51,6 +51,28 @@ jobs:
       - name: Verify CLI entrypoint
         run: ./target/release/bleconnect --version
 
+  windows:
+    name: Windows Companion (Rust)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run hardware-free unit, integration, and golden-vector tests
+        run: cargo test --workspace --verbose
+
+      - name: Build release binary
+        run: cargo build --release -p bleconnect-desktop
+
+      - name: Verify CLI entrypoint
+        run: .\target\release\bleconnect.exe --version
+
   android:
     name: Android App (Kotlin + Gradle)
     runs-on: ubuntu-latest

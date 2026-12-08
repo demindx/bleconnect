@@ -26,7 +26,7 @@ use bleconnect_linux::settings::JsonSettingsStore;
 use bleconnect_linux::trusted_devices::JsonTrustedDeviceStore;
 use clap::{Parser, Subcommand};
 use tokio::sync::{mpsc, watch};
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 use crate::tray::{BleConnectTray, TrayCommand};
 
@@ -364,14 +364,16 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
         }
     });
 
+    let window_open = Arc::new(std::sync::atomic::AtomicBool::new(false));
     while let Some(cmd) = rt.block_on(ui_rx.recv()) {
         match cmd {
             TrayCommand::OpenWindow => {
-                if let Err(err) =
-                    settings_window::run_settings_window(Arc::clone(&controller), handle.clone())
-                {
-                    error!("window error: {err}");
-                }
+                settings_window::spawn_settings_window(
+                    Arc::clone(&controller),
+                    handle.clone(),
+                    stop_rx.clone(),
+                    Arc::clone(&window_open),
+                );
             }
             TrayCommand::Quit => break,
         }

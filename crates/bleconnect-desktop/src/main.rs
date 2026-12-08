@@ -14,15 +14,12 @@ use bleconnect_core::clipboard_service::ClipboardService;
 use bleconnect_core::connection_manager::ConnectionManager;
 use bleconnect_core::file_transfer_service::FileTransferService;
 use bleconnect_core::pairing_service::PairingService;
-use bleconnect_core::ports::{
-    AutostartPort, ClipboardPort, ClipboardSnapshot, ClipboardWatcher, FileSinkFactory,
-    PairingPort, PortError, RfcommAcceptor, TrustedDeviceStore,
-};
+use bleconnect_core::ports::{FileSinkFactory, PortError, TrustedDeviceStore};
 use bleconnect_core::presentation::AppController;
 use bleconnect_core::session::SessionEvent;
-use bleconnect_linux::filesystem::{LocalFileSinkFactory, LocalFileSource};
-use bleconnect_linux::settings::JsonSettingsStore;
-use bleconnect_linux::trusted_devices::JsonTrustedDeviceStore;
+use bleconnect_platform::filesystem::{LocalFileSinkFactory, LocalFileSource};
+use bleconnect_platform::settings::JsonSettingsStore;
+use bleconnect_platform::trusted_devices::JsonTrustedDeviceStore;
 use clap::{Parser, Subcommand};
 use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
@@ -76,102 +73,6 @@ enum Commands {
     },
 }
 
-struct NullClipboard;
-
-#[async_trait::async_trait]
-impl ClipboardPort for NullClipboard {
-    async fn read_text(&self) -> Result<Option<ClipboardSnapshot>, PortError> {
-        Ok(None)
-    }
-    async fn write_text(&self, _text: &str) -> Result<(), PortError> {
-        Err(PortError::Unavailable("clipboard_unavailable".into()))
-    }
-}
-
-fn hostname() -> String {
-    #[cfg(target_os = "windows")]
-    {
-        std::env::var("COMPUTERNAME")
-            .ok()
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "windows".to_string())
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        std::fs::read_to_string("/etc/hostname")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "linux".to_string())
-    }
-}
-
-fn make_pairing() -> Arc<dyn PairingPort> {
-    #[cfg(target_os = "linux")]
-    {
-        Arc::new(bleconnect_linux::bluez_pairing::BluezPairingAdapter)
-    }
-    #[cfg(target_os = "windows")]
-    {
-        Arc::new(bleconnect_windows::bluetooth_pairing::WindowsPairingAdapter)
-    }
-}
-
-fn make_rfcomm_acceptor() -> Arc<dyn RfcommAcceptor> {
-    #[cfg(target_os = "linux")]
-    {
-        Arc::new(bleconnect_linux::rfcomm::BluezRfcommServer::new())
-    }
-    #[cfg(target_os = "windows")]
-    {
-        Arc::new(bleconnect_windows::rfcomm::WindowsRfcommServer::new())
-    }
-}
-
-fn make_autostart() -> Arc<dyn AutostartPort> {
-    #[cfg(target_os = "linux")]
-    {
-        Arc::new(bleconnect_linux::autostart::XdgAutostart::default_entry())
-    }
-    #[cfg(target_os = "windows")]
-    {
-        Arc::new(bleconnect_windows::autostart::WindowsAutostart::default_entry())
-    }
-}
-
-fn make_clipboard() -> (Arc<dyn ClipboardPort>, Option<Arc<dyn ClipboardWatcher>>) {
-    #[cfg(target_os = "linux")]
-    {
-        match bleconnect_linux::clipboard::LinuxClipboard::detect().map(Arc::new) {
-            Some(c) => {
-                let watcher: Arc<dyn ClipboardWatcher> = Arc::new(
-                    bleconnect_linux::clipboard::LinuxClipboardWatcher::new(Arc::clone(&c)),
-                );
-                (c, Some(watcher))
-            }
-            None => {
-                warn!("no Wayland/X11 clipboard tool found; clipboard sync disabled");
-                (Arc::new(NullClipboard), None)
-            }
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        match bleconnect_windows::clipboard::WindowsClipboard::new().map(Arc::new) {
-            Ok(c) => {
-                let watcher: Arc<dyn ClipboardWatcher> = Arc::new(
-                    bleconnect_windows::clipboard::WindowsClipboardWatcher::new(Arc::clone(&c)),
-                );
-                (c, Some(watcher))
-            }
-            Err(err) => {
-                warn!("Windows clipboard unavailable ({err}); clipboard sync disabled");
-                (Arc::new(NullClipboard), None)
-            }
-        }
-    }
-}
-
 fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -202,7 +103,7 @@ async fn run_cli_command(cmd: Commands) -> Result<(), PortError> {
     let trusted: Arc<dyn TrustedDeviceStore> = Arc::new(JsonTrustedDeviceStore::new(
         JsonTrustedDeviceStore::default_path(),
     ));
-    let pairing = PairingService::new(make_pairing(), Arc::clone(&trusted));
+    let pairing = PairingService::new(bleconnect_platform::pairing(), Arc::clone(&trusted));
 
     match cmd {
         Commands::Discover { timeout } => {
@@ -221,7 +122,7 @@ async fn run_cli_command(cmd: Commands) -> Result<(), PortError> {
         Commands::RfcommServer { download_dir } => {
             let dir = LocalFileSinkFactory::expand_tilde(&download_dir);
             let factory = LocalFileSinkFactory::new(dir);
-            let server = make_rfcomm_acceptor();
+            let server = bleconnect_platform::rfcomm_acceptor();
             info!("waiting for incoming RFCOMM file transfer...");
             let (peer, link) = server.accept().await?;
             if !trusted.is_trusted(&peer.address).await? {
@@ -244,7 +145,7 @@ async fn run_cli_command(cmd: Commands) -> Result<(), PortError> {
                 }
             }
             let source = LocalFileSource::open(path).await?;
-            let server = make_rfcomm_acceptor();
+            let server = bleconnect_platform::rfcomm_acceptor();
             info!("waiting for trusted Android peer to connect over RFCOMM...");
             let (peer, link) = server.accept().await?;
             if !trusted.is_trusted(&peer.address).await? {
@@ -263,8 +164,11 @@ async fn run_cli_command(cmd: Commands) -> Result<(), PortError> {
                     )));
                 }
             }
-            let (session, _events) =
-                bleconnect_core::session::Session::new(link, hostname(), None);
+            let (session, _events) = bleconnect_core::session::Session::new(
+                link,
+                bleconnect_platform::hostname(),
+                None,
+            );
             let runner = Arc::clone(&session);
             let run_task = tokio::spawn(async move {
                 runner
@@ -287,21 +191,19 @@ async fn run_cli_command(cmd: Commands) -> Result<(), PortError> {
 fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
     let handle = rt.handle().clone();
 
-    let (clip_port, clip_watcher) = make_clipboard();
+    let (clip_port, clip_watcher) = bleconnect_platform::clipboard();
     let clipboard_svc = Arc::new(ClipboardService::new(clip_port, true));
     let settings_store = Arc::new(JsonSettingsStore::new(JsonSettingsStore::default_path()));
     let trusted_store: Arc<dyn TrustedDeviceStore> = Arc::new(JsonTrustedDeviceStore::new(
         JsonTrustedDeviceStore::default_path(),
     ));
-    let autostart = make_autostart();
-    let pairing = make_pairing();
 
     let controller = AppController::with_pairing(
         Arc::clone(&clipboard_svc),
         settings_store,
         Arc::clone(&trusted_store),
-        autostart,
-        Some(pairing),
+        bleconnect_platform::autostart(),
+        Some(bleconnect_platform::pairing()),
     );
     rt.block_on(controller.initialize());
 
@@ -365,12 +267,11 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
             LocalFileSinkFactory::expand_tilde(&controller.snapshot().settings.download_dir);
         let sink_factory: Arc<dyn FileSinkFactory> =
             Arc::new(LocalFileSinkFactory::new(download_dir));
-        let acceptor = make_rfcomm_acceptor();
         let manager = ConnectionManager::new(
-            acceptor,
+            bleconnect_platform::rfcomm_acceptor(),
             Arc::clone(&trusted_store),
             Some(sink_factory),
-            hostname(),
+            bleconnect_platform::hostname(),
         );
         let ctrl = Arc::clone(&controller);
         let clip_svc = Arc::clone(&clipboard_svc);

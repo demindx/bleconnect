@@ -19,12 +19,15 @@ use bleconnect_core::protocol::{
 use tokio::sync::Mutex;
 use tracing::{debug, info};
 use windows_sys::core::GUID;
-use windows_sys::Win32::Devices::Bluetooth::{AF_BTH, BTHPROTO_RFCOMM, BT_PORT_ANY, SOCKADDR_BTH};
+use windows_sys::Win32::Devices::Bluetooth::{AF_BTH, BTHPROTO_RFCOMM, SOCKADDR_BTH};
 use windows_sys::Win32::Networking::WinSock::{
     accept, bind, closesocket, getsockname, listen, recv, send, socket, WSAGetLastError,
-    WSASetServiceW, WSAStartup, CSADDR_INFO, INVALID_SOCKET, NS_BTH, RNRSERVICE_REGISTER,
-    SOCKADDR, SOCKET, SOCKET_ADDRESS, SOCKET_ERROR, SOCK_STREAM, WSADATA, WSAQUERYSETW,
+    WSASetServiceW, WSAStartup, CSADDR_INFO, INVALID_SOCKET, RNRSERVICE_REGISTER, SOCKADDR, SOCKET,
+    SOCKET_ADDRESS, SOCKET_ERROR, SOCK_STREAM, WSADATA, WSAQUERYSETW,
 };
+
+const BT_PORT_ANY: u32 = u32::MAX;
+const NS_BTH: u32 = 16;
 
 use crate::util::{
     format_bt_addr, SERVICE_UUID_DATA1, SERVICE_UUID_DATA2, SERVICE_UUID_DATA3, SERVICE_UUID_DATA4,

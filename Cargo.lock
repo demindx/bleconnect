@@ -565,14 +565,11 @@ dependencies = [
 name = "bleconnect-desktop"
 version = "0.2.0"
 dependencies = [
- "async-trait",
  "bleconnect-core",
- "bleconnect-linux",
- "bleconnect-windows",
+ "bleconnect-platform",
  "clap 4.6.10",
  "eframe",
  "ksni",
- "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -582,9 +579,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "bleconnect-linux"
+name = "bleconnect-platform"
 version = "0.2.0"
 dependencies = [
+ "arboard",
  "async-trait",
  "bleconnect-core",
  "bluer",
@@ -598,17 +596,6 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
-]
-
-[[package]]
-name = "bleconnect-windows"
-version = "0.2.0"
-dependencies = [
- "arboard",
- "async-trait",
- "bleconnect-core",
- "tokio",
- "tracing",
  "windows-sys 0.59.0",
 ]
 

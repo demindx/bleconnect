@@ -1,5 +1,5 @@
 [package]
-name = "bleconnect-windows"
+name = "bleconnect-platform"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,8 +7,19 @@ license.workspace = true
 [dependencies]
 async-trait.workspace = true
 bleconnect-core = { path = "../bleconnect-core" }
+directories.workspace = true
+futures.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+bluer.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 arboard = "3.4"
@@ -16,4 +27,5 @@ windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Networking_WinSock",
     "Win32_Devices_Bluetooth",
+    "Win32_System_Com",
 ] }

@@ -2,14 +2,16 @@
 
 use std::path::PathBuf;
 
+#[cfg(target_os = "linux")]
+use bleconnect_core::ports::AutostartPort;
 use bleconnect_core::ports::{
-    AppSettings, AutostartPort, FileSinkFactory, FileSource, PeerInfo, SettingsStore,
-    TrustedDeviceStore,
+    AppSettings, FileSinkFactory, FileSource, PeerInfo, SettingsStore, TrustedDeviceStore,
 };
-use bleconnect_linux::autostart::XdgAutostart;
-use bleconnect_linux::filesystem::{LocalFileSinkFactory, LocalFileSource};
-use bleconnect_linux::settings::JsonSettingsStore;
-use bleconnect_linux::trusted_devices::JsonTrustedDeviceStore;
+#[cfg(target_os = "linux")]
+use bleconnect_platform::linux::autostart::XdgAutostart;
+use bleconnect_platform::filesystem::{LocalFileSinkFactory, LocalFileSource};
+use bleconnect_platform::settings::JsonSettingsStore;
+use bleconnect_platform::trusted_devices::JsonTrustedDeviceStore;
 use uuid::Uuid;
 
 fn temp_dir(prefix: &str) -> PathBuf {
@@ -87,12 +89,16 @@ async fn xdg_settings_trusted_devices_and_autostart_roundtrip() {
     trusted.remove("AA:BB:CC:DD:EE:FF").await.unwrap();
     assert!(!trusted.is_trusted("AA:BB:CC:DD:EE:FF").await.unwrap());
 
-    let autostart = XdgAutostart::new(dir.join("autostart/bleconnect.desktop"), "bleconnect tray");
-    assert!(!autostart.is_enabled().await.unwrap());
-    autostart.set_enabled(true).await.unwrap();
-    assert!(autostart.is_enabled().await.unwrap());
-    autostart.set_enabled(false).await.unwrap();
-    assert!(!autostart.is_enabled().await.unwrap());
+    #[cfg(target_os = "linux")]
+    {
+        let autostart =
+            XdgAutostart::new(dir.join("autostart/bleconnect.desktop"), "bleconnect tray");
+        assert!(!autostart.is_enabled().await.unwrap());
+        autostart.set_enabled(true).await.unwrap();
+        assert!(autostart.is_enabled().await.unwrap());
+        autostart.set_enabled(false).await.unwrap();
+        assert!(!autostart.is_enabled().await.unwrap());
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }

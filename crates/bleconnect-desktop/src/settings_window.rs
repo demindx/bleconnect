@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use bleconnect_core::ports::{ConnectionState, TransferDirection, TransferPhase, TransferProgress};
 use bleconnect_core::presentation::{AppController, AppSnapshot};
-use bleconnect_linux::filesystem::{LocalFileSinkFactory, LocalFileSource};
+use bleconnect_platform::filesystem::{LocalFileSinkFactory, LocalFileSource};
 use eframe::egui::{self, Frame, Margin, RichText, Rounding, Sense, Stroke};
 use tokio::runtime::Handle;
 use tokio::sync::watch;

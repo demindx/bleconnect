@@ -31,7 +31,7 @@ fn enumerate_bluetooth_devices(issue_inquiry: bool, timeout_secs: f64) -> Vec<Bl
         info.dwSize = std::mem::size_of::<BLUETOOTH_DEVICE_INFO>() as u32;
 
         let handle = BluetoothFindFirstDevice(&params, &mut info);
-        if handle == 0 {
+        if handle.is_null() {
             return results;
         }
 

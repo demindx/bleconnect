@@ -69,6 +69,7 @@ pub struct BleConnectWindow {
     download_dir_draft: String,
     clipboard_draft: String,
     file_path_draft: String,
+    adb_tcp_draft: String,
 }
 
 impl BleConnectWindow {
@@ -86,6 +87,7 @@ impl BleConnectWindow {
             download_dir_draft,
             clipboard_draft: String::new(),
             file_path_draft: String::new(),
+            adb_tcp_draft: String::new(),
         }
     }
 
@@ -740,6 +742,87 @@ impl BleConnectWindow {
                         } else {
                             ctrl.set_status(Some("Download folder saved".into()));
                         }
+                    });
+                }
+            });
+        });
+
+        ui.add_space(12.0);
+        m3_card(ui, p, |ui| {
+            ui.horizontal(|ui| {
+                m3_icon_badge(
+                    ui,
+                    M3Icon::Clipboard,
+                    p.primary_container,
+                    p.on_primary_container,
+                    40.0,
+                );
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(
+                        RichText::new("Seamless Android clipboard setup")
+                            .strong()
+                            .size(16.0),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Grant READ_LOGS & Overlay once via built-in Rust ADB (no external adb needed)",
+                        )
+                        .size(12.5)
+                        .color(p.on_surface_variant),
+                    );
+                });
+            });
+
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let usb_label = if snap.adb_setup_busy {
+                    "Granting..."
+                } else {
+                    "Grant via USB (1-click)"
+                };
+                if m3_filled_button(ui, p, usb_label, !snap.adb_setup_busy).clicked() {
+                    let ctrl = Arc::clone(&self.controller);
+                    self.runtime.spawn(async move {
+                        let _ = ctrl.grant_seamless_clipboard_usb().await;
+                    });
+                }
+                ui.label(
+                    RichText::new("Plug in phone with USB debugging enabled")
+                        .size(12.0)
+                        .color(p.on_surface_variant),
+                );
+            });
+
+            ui.add_space(10.0);
+            m3_divider(ui, p);
+            ui.add_space(10.0);
+
+            ui.label(
+                RichText::new("Or grant over Wi-Fi / ADB TCP (IP:PORT):")
+                    .size(12.5)
+                    .color(p.on_surface_variant),
+            );
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.adb_tcp_draft)
+                        .hint_text("192.168.1.50:5555")
+                        .margin(Margin::symmetric(12.0, 10.0))
+                        .desired_width((ui.available_width() - 148.0).max(120.0)),
+                );
+                if m3_tonal_button(
+                    ui,
+                    p,
+                    "Grant via Wi-Fi",
+                    !snap.adb_setup_busy && !self.adb_tcp_draft.trim().is_empty(),
+                )
+                .clicked()
+                {
+                    let addr = self.adb_tcp_draft.trim().to_string();
+                    let ctrl = Arc::clone(&self.controller);
+                    self.runtime.spawn(async move {
+                        let _ = ctrl.grant_seamless_clipboard_tcp(&addr).await;
                     });
                 }
             });

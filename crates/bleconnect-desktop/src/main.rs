@@ -71,6 +71,12 @@ enum Commands {
         #[arg(long)]
         window: bool,
     },
+    /// Grant READ_LOGS & Overlay permissions on Android via built-in Rust ADB
+    GrantAndroidClipboard {
+        /// Optional phone IP:PORT for ADB over TCP/Wi-Fi (omit for USB)
+        #[arg(long)]
+        tcp: Option<String>,
+    },
 }
 
 fn main() {
@@ -183,6 +189,14 @@ async fn run_cli_command(cmd: Commands) -> Result<(), PortError> {
             let _ = run_task.await;
             println!("sent transfer_id={tx_id} to {}", peer.address);
         }
+        Commands::GrantAndroidClipboard { tcp } => {
+            let setup = bleconnect_platform::android_setup();
+            let msg = match tcp {
+                Some(addr) => setup.grant_seamless_clipboard_tcp(&addr).await?,
+                None => setup.grant_seamless_clipboard_usb().await?,
+            };
+            println!("{msg}");
+        }
         Commands::Tray { .. } => unreachable!(),
     }
     Ok(())
@@ -198,12 +212,13 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
         JsonTrustedDeviceStore::default_path(),
     ));
 
-    let controller = AppController::with_pairing(
+    let controller = AppController::with_adapters(
         Arc::clone(&clipboard_svc),
         settings_store,
         Arc::clone(&trusted_store),
         bleconnect_platform::autostart(),
         Some(bleconnect_platform::pairing()),
+        Some(bleconnect_platform::android_setup()),
     );
     rt.block_on(controller.initialize());
 

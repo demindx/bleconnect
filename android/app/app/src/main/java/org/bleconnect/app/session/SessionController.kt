@@ -80,6 +80,12 @@ class SessionController(
     @Volatile
     private var lastReceived: String? = null
 
+    @Volatile
+    private var lastRemoteWriteMs: Long = 0L
+
+    fun wasRecentlyWrittenFromPc(windowMs: Long = 1_500L): Boolean =
+        (System.currentTimeMillis() - lastRemoteWriteMs) < windowMs
+
     private var dispatcher = newDispatcher()
     private var activeReceive: ActiveReceive? = null
     private var outgoingReplies: Channel<Packet>? = null
@@ -166,7 +172,14 @@ class SessionController(
         activeLink?.closeBlocking()
     }
 
-    fun sendClipboard(text: String?, sensitive: Boolean): ClipboardSendOutcome {
+    fun sendClipboard(
+        text: String?,
+        sensitive: Boolean,
+        automatic: Boolean = false,
+    ): ClipboardSendOutcome {
+        if (automatic && text != null && (text == lastReceived || text == lastSent)) {
+            return ClipboardSendOutcome.SENT
+        }
         val outcome = evaluateClipboardSend(
             text = text,
             sensitive = sensitive,
@@ -331,6 +344,7 @@ class SessionController(
         if (text.toByteArray(Charsets.UTF_8).size > MAX_CLIPBOARD_BYTES) return
         clipboard.writeText(text)
         lastReceived = text
+        lastRemoteWriteMs = System.currentTimeMillis()
         appState.log(TAG, "clipboard received from PC")
     }
 

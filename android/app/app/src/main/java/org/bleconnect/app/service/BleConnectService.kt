@@ -46,6 +46,7 @@ class BleConnectService : android.app.Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var connectJob: Job? = null
     private var notificationJob: Job? = null
+    private var clipboardWatcher: BackgroundClipboardWatcher? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -66,6 +67,7 @@ class BleConnectService : android.app.Service() {
         )
 
         graph.appState.setServiceRunning(true)
+        clipboardWatcher = BackgroundClipboardWatcher(this, graph, serviceScope).also { it.start() }
 
         notificationJob = serviceScope.launch(Dispatchers.Main.immediate) {
             combine(
@@ -136,6 +138,8 @@ class BleConnectService : android.app.Service() {
 
     override fun onDestroy() {
         val graph = (application as BleConnectApp).graph
+        clipboardWatcher?.stop()
+        clipboardWatcher = null
         connectJob?.cancel()
         notificationJob?.cancel()
         graph.session.disconnectCurrent()

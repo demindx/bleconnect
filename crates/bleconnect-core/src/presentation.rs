@@ -13,8 +13,9 @@ use tokio::sync::{watch, Mutex};
 
 use crate::clipboard_service::ClipboardService;
 use crate::ports::{
-    AndroidSetupPort, AppSettings, AutostartPort, BluetoothDevice, ConnectionState, FileSource,
-    PairingPort, PeerInfo, PortError, SettingsStore, TransferPhase, TransferProgress,
+    AndroidSetupPort, AppSettings, AutostartPort, BluetoothDevice, CommandExecutionResult,
+    CommandExecutorPort, ConnectionState, FileSource, PairingPort, PeerInfo, PortError,
+    RemoteCommand, RemoteCommandSummary, SettingsStore, TransferPhase, TransferProgress,
     TrustedDeviceStore,
 };
 use crate::session::Session;
@@ -64,6 +65,8 @@ pub struct AppController {
     autostart: Arc<dyn AutostartPort>,
     pairing: Option<Arc<dyn PairingPort>>,
     android_setup: Option<Arc<dyn AndroidSetupPort>>,
+    command_executor: Option<Arc<dyn CommandExecutorPort>>,
+    default_commands: Vec<RemoteCommand>,
 }
 
 impl AppController {
@@ -101,6 +104,29 @@ impl AppController {
         pairing: Option<Arc<dyn PairingPort>>,
         android_setup: Option<Arc<dyn AndroidSetupPort>>,
     ) -> Arc<Self> {
+        Self::with_full_adapters(
+            clipboard,
+            settings_store,
+            trusted_store,
+            autostart,
+            pairing,
+            android_setup,
+            None,
+            Vec::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_full_adapters(
+        clipboard: Arc<ClipboardService>,
+        settings_store: Arc<dyn SettingsStore>,
+        trusted_store: Arc<dyn TrustedDeviceStore>,
+        autostart: Arc<dyn AutostartPort>,
+        pairing: Option<Arc<dyn PairingPort>>,
+        android_setup: Option<Arc<dyn AndroidSetupPort>>,
+        command_executor: Option<Arc<dyn CommandExecutorPort>>,
+        default_commands: Vec<RemoteCommand>,
+    ) -> Arc<Self> {
         let (state_tx, state_rx) = watch::channel(AppSnapshot::default());
         Arc::new(Self {
             state_tx,
@@ -112,6 +138,8 @@ impl AppController {
             autostart,
             pairing,
             android_setup,
+            command_executor,
+            default_commands,
         })
     }
 
@@ -132,6 +160,10 @@ impl AppController {
             .unwrap_or(settings.autostart);
         let mut merged = settings;
         merged.autostart = autostart;
+        if !merged.commands_customized && merged.commands.is_empty() && !self.default_commands.is_empty() {
+            merged.commands = self.default_commands.clone();
+            let _ = self.settings_store.save(&merged).await;
+        }
         self.clipboard.set_enabled(merged.clipboard_enabled).await;
         let trusted = self.trusted_store.list().await.unwrap_or_default();
         self.update(|s| {
@@ -300,6 +332,124 @@ impl AppController {
         let trusted = self.trusted_store.list().await?;
         self.update(|s| s.trusted_devices = trusted);
         Ok(())
+    }
+
+    pub async fn sync_commands_to_peer(&self) -> Result<(), PortError> {
+        let session = self.session.lock().await.clone();
+        let Some(s) = session else {
+            return Ok(());
+        };
+        let summaries: Vec<RemoteCommandSummary> = self
+            .snapshot()
+            .settings
+            .commands
+            .iter()
+            .map(RemoteCommandSummary::from)
+            .collect();
+        s.send_commands_sync(&summaries).await
+    }
+
+    pub async fn add_command(&self, name: String, command: String) -> Result<(), PortError> {
+        let clean_name = name.trim().to_string();
+        let clean_cmd = command.trim().to_string();
+        if clean_name.is_empty() || clean_cmd.is_empty() {
+            return Err(PortError::Storage(
+                "Command name and shell command cannot be empty".into(),
+            ));
+        }
+        let mut settings = self.snapshot().settings;
+        let id = format!("cmd-{}", uuid::Uuid::new_v4().simple());
+        settings.commands.push(RemoteCommand {
+            id,
+            name: clean_name.clone(),
+            command: clean_cmd,
+        });
+        settings.commands_customized = true;
+        self.settings_store.save(&settings).await?;
+        self.update(|s| {
+            s.settings = settings;
+            s.last_status = Some(format!("Added command: {clean_name}"));
+            s.last_error = None;
+        });
+        let _ = self.sync_commands_to_peer().await;
+        Ok(())
+    }
+
+    pub async fn remove_command(&self, id: &str) -> Result<(), PortError> {
+        let mut settings = self.snapshot().settings;
+        settings.commands.retain(|c| c.id != id);
+        settings.commands_customized = true;
+        self.settings_store.save(&settings).await?;
+        self.update(|s| {
+            s.settings = settings;
+            s.last_status = Some("Command removed".into());
+        });
+        let _ = self.sync_commands_to_peer().await;
+        Ok(())
+    }
+
+    pub async fn reset_default_commands(&self) -> Result<(), PortError> {
+        let mut settings = self.snapshot().settings;
+        settings.commands = self.default_commands.clone();
+        settings.commands_customized = false;
+        self.settings_store.save(&settings).await?;
+        self.update(|s| {
+            s.settings = settings;
+            s.last_status = Some("Restored default commands".into());
+            s.last_error = None;
+        });
+        let _ = self.sync_commands_to_peer().await;
+        Ok(())
+    }
+
+    /// Execute a command strictly from the local PC allowlist by `command_id`.
+    /// Sends `command_result` back to the peer if `notify_peer` is true.
+    pub async fn run_command_by_id(
+        &self,
+        command_id: &str,
+        notify_peer: bool,
+    ) -> CommandExecutionResult {
+        let found = self
+            .snapshot()
+            .settings
+            .commands
+            .into_iter()
+            .find(|c| c.id == command_id);
+
+        let result = match (found, &self.command_executor) {
+            (Some(cmd), Some(exec)) => {
+                self.set_status(Some(format!("Running command: {}", cmd.name)));
+                exec.execute(&cmd.command).await
+            }
+            (None, _) => CommandExecutionResult {
+                ok: false,
+                exit_code: None,
+                message: format!("unknown command id: {command_id}"),
+            },
+            (_, None) => CommandExecutionResult {
+                ok: false,
+                exit_code: None,
+                message: "command executor unavailable".into(),
+            },
+        };
+
+        if result.ok {
+            let suffix = if result.message.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", result.message)
+            };
+            self.set_status(Some(format!("Command succeeded{suffix}")));
+        } else {
+            self.set_error(Some(format!("Command failed: {}", result.message)));
+        }
+
+        if notify_peer {
+            if let Some(s) = self.session.lock().await.clone() {
+                let _ = s.send_command_result(command_id, &result).await;
+            }
+        }
+        result
     }
 
     pub async fn grant_seamless_clipboard_usb(&self) -> Result<String, PortError> {

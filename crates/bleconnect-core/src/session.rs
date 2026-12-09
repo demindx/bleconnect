@@ -22,12 +22,13 @@ use crate::file_names::sanitize_file_name;
 use crate::file_transfer_service::{CHUNK_SIZE, MAX_FILE_SIZE};
 use crate::messages::{
     clipboard_packet, coerce_incoming_error_code, control_packet, file_packet, pong_body,
-    CLIPBOARD, ERROR, FILE_ACCEPT, FILE_CANCEL, FILE_CHUNK, FILE_COMPLETE, FILE_OFFER, FILE_REJECT,
-    FILE_RESULT, FIND_PHONE, FIND_PHONE_STOP, HELLO, HELLO_ACK, PING, PONG,
+    CLIPBOARD, COMMANDS_SYNC, COMMAND_RESULT, COMMAND_RUN, ERROR, FILE_ACCEPT, FILE_CANCEL,
+    FILE_CHUNK, FILE_COMPLETE, FILE_OFFER, FILE_REJECT, FILE_RESULT, FIND_PHONE, FIND_PHONE_STOP,
+    HELLO, HELLO_ACK, PING, PONG,
 };
 use crate::ports::{
-    FileSink, FileSinkFactory, FileSource, PacketLink, PortError, TransferDirection, TransferPhase,
-    TransferProgress,
+    CommandExecutionResult, FileSink, FileSinkFactory, FileSource, PacketLink, PortError,
+    RemoteCommandSummary, TransferDirection, TransferPhase, TransferProgress,
 };
 use crate::protocol::Packet;
 
@@ -42,6 +43,9 @@ pub enum SessionEvent {
         peer_name: String,
     },
     ClipboardReceived(String),
+    CommandRunRequested {
+        command_id: String,
+    },
     TransferProgress(TransferProgress),
     FileReceived {
         name: String,
@@ -212,6 +216,18 @@ impl Session {
                     let _ = self
                         .events_tx
                         .send(SessionEvent::ClipboardReceived(text.to_string()));
+                }
+            }
+            COMMAND_RUN => {
+                if let Some(cmd_id) = packet
+                    .body
+                    .get("command_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    let _ = self.events_tx.send(SessionEvent::CommandRunRequested {
+                        command_id: cmd_id.to_string(),
+                    });
                 }
             }
             FILE_OFFER => self.handle_file_offer(packet).await?,
@@ -743,6 +759,41 @@ impl Session {
         self.link
             .send(control_packet(FIND_PHONE_STOP, Map::new())?)
             .await
+    }
+
+    pub async fn send_commands_sync(
+        &self,
+        commands: &[RemoteCommandSummary],
+    ) -> Result<(), PortError> {
+        let arr: Vec<Value> = commands
+            .iter()
+            .map(|c| {
+                let mut m = Map::new();
+                m.insert("id".into(), Value::String(c.id.clone()));
+                m.insert("name".into(), Value::String(c.name.clone()));
+                Value::Object(m)
+            })
+            .collect();
+        let mut body = Map::new();
+        body.insert("commands".into(), Value::Array(arr));
+        self.link.send(control_packet(COMMANDS_SYNC, body)?).await
+    }
+
+    pub async fn send_command_result(
+        &self,
+        command_id: &str,
+        result: &CommandExecutionResult,
+    ) -> Result<(), PortError> {
+        let mut body = Map::new();
+        body.insert("command_id".into(), Value::String(command_id.to_string()));
+        body.insert("ok".into(), Value::Bool(result.ok));
+        if let Some(code) = result.exit_code {
+            body.insert("exit_code".into(), Value::from(code));
+        }
+        if !result.message.is_empty() {
+            body.insert("message".into(), Value::String(result.message.clone()));
+        }
+        self.link.send(control_packet(COMMAND_RESULT, body)?).await
     }
 
     pub async fn wait_ended(&self) {

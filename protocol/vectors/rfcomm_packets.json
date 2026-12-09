@@ -166,7 +166,7 @@
           "type": "file_offer",
           "body": {
             "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
-            "name": "naïve фото.jpg",
+            "name": "na\u00efve \u0444\u043e\u0442\u043e.jpg",
             "size": 1234567,
             "mime": "image/jpeg"
           },
@@ -180,7 +180,7 @@
           "type": "file_offer",
           "body": {
             "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
-            "name": "naïve фото.jpg",
+            "name": "na\u00efve \u0444\u043e\u0442\u043e.jpg",
             "size": 1234567,
             "mime": "image/jpeg"
           },
@@ -409,6 +409,68 @@
           "body": {
             "transfer_id": "8e4b7c1e-6f11-4f6e-9f3a-1c2d3e4f5a6b",
             "reason": "cancelled"
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      }
+    },
+    {
+      "name": "rfcomm_roundtrip_commands_sync",
+      "description": "PC-to-phone commands_sync allowlist packet round-trips losslessly.",
+      "kind": "rfcomm_roundtrip",
+      "inputs": {
+        "packet": {
+          "type": "commands_sync",
+          "body": {
+            "commands": [
+              {
+                "id": "shutdown",
+                "name": "Shutdown PC"
+              }
+            ]
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      },
+      "expected": {
+        "frame": "hex:000000617b2276657273696f6e223a322c2274797065223a22636f6d6d616e64735f73796e63222c22626f6479223a7b22636f6d6d616e6473223a5b7b226964223a2273687574646f776e222c226e616d65223a2253687574646f776e205043227d5d7d7d00000000",
+        "packet": {
+          "type": "commands_sync",
+          "body": {
+            "commands": [
+              {
+                "id": "shutdown",
+                "name": "Shutdown PC"
+              }
+            ]
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      }
+    },
+    {
+      "name": "rfcomm_roundtrip_command_run",
+      "description": "Phone-to-PC command_run packet round-trips losslessly.",
+      "kind": "rfcomm_roundtrip",
+      "inputs": {
+        "packet": {
+          "type": "command_run",
+          "body": {
+            "command_id": "shutdown"
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      },
+      "expected": {
+        "frame": "hex:000000437b2276657273696f6e223a322c2274797065223a22636f6d6d616e645f72756e222c22626f6479223a7b22636f6d6d616e645f6964223a2273687574646f776e227d7d00000000",
+        "packet": {
+          "type": "command_run",
+          "body": {
+            "command_id": "shutdown"
           },
           "payload": "hex:",
           "id": null

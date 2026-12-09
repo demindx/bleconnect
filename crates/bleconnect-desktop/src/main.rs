@@ -212,13 +212,15 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
         JsonTrustedDeviceStore::default_path(),
     ));
 
-    let controller = AppController::with_adapters(
+    let controller = AppController::with_full_adapters(
         Arc::clone(&clipboard_svc),
         settings_store,
         Arc::clone(&trusted_store),
         bleconnect_platform::autostart(),
         Some(bleconnect_platform::pairing()),
         Some(bleconnect_platform::android_setup()),
+        Some(bleconnect_platform::command_executor()),
+        bleconnect_platform::default_commands(),
     );
     rt.block_on(controller.initialize());
 
@@ -313,11 +315,18 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
                                 match ev {
                                     SessionEvent::Ready { peer_name } => {
                                         info!("RFCOMM session ready with {peer_name}");
+                                        let _ = ctrl_inner.sync_commands_to_peer().await;
                                     }
                                     SessionEvent::ClipboardReceived(text) => {
                                         if let Err(err) = clip_inner.apply_incoming(&text).await {
                                             warn!("failed to apply incoming clipboard: {err}");
                                         }
+                                    }
+                                    SessionEvent::CommandRunRequested { command_id } => {
+                                        let ctrl_cmd = Arc::clone(&ctrl_inner);
+                                        tokio::spawn(async move {
+                                            ctrl_cmd.run_command_by_id(&command_id, true).await;
+                                        });
                                     }
                                     SessionEvent::TransferProgress(p) => {
                                         ctrl_inner.record_transfer_progress(p);

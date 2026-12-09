@@ -135,6 +135,7 @@ pub fn apply_m3_theme(ctx: &egui::Context, dark: bool) -> M3Palette {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum M3Icon {
     Overview,
+    Commands,
     Files,
     Devices,
     Settings,
@@ -170,6 +171,19 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: M3Icon, color: Colo
                 Rounding::same(1.5 * s),
                 stroke,
             );
+        }
+        M3Icon::Commands => {
+            // Rounded Material Terminal icon
+            painter.rect_stroke(
+                Rect::from_min_max(pt(3.5, 5.0), pt(20.5, 19.0)),
+                Rounding::same(2.5 * s),
+                stroke,
+            );
+            painter.add(egui::Shape::line(
+                vec![pt(7.5, 9.5), pt(10.5, 12.0), pt(7.5, 14.5)],
+                stroke,
+            ));
+            painter.line_segment([pt(12.5, 14.5), pt(16.5, 14.5)], stroke);
         }
         M3Icon::Files => {
             // Rounded Material Folder icon

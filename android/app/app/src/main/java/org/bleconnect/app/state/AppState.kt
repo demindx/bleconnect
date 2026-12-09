@@ -11,6 +11,10 @@ enum class ConnectionStatus { OFFLINE, CONNECTING, CONNECTED, ERROR }
 
 data class BondedPeer(val address: String, val name: String)
 
+data class RemoteCommand(val id: String, val name: String)
+
+data class CommandFeedback(val commandId: String, val ok: Boolean, val message: String)
+
 data class LogEntry(val timeMs: Long, val tag: String, val message: String)
 
 /**
@@ -59,6 +63,12 @@ class AppState {
 
     private val _sessionReady = MutableStateFlow(false)
     val sessionReady: StateFlow<Boolean> = _sessionReady.asStateFlow()
+
+    private val _remoteCommands = MutableStateFlow<List<RemoteCommand>>(emptyList())
+    val remoteCommands: StateFlow<List<RemoteCommand>> = _remoteCommands.asStateFlow()
+
+    private val _lastCommandResult = MutableStateFlow<CommandFeedback?>(null)
+    val lastCommandResult: StateFlow<CommandFeedback?> = _lastCommandResult.asStateFlow()
 
     private val _log = MutableStateFlow<List<LogEntry>>(emptyList())
     val log: StateFlow<List<LogEntry>> = _log.asStateFlow()
@@ -110,6 +120,14 @@ class AppState {
 
     fun setSessionReady(ready: Boolean) {
         _sessionReady.value = ready
+    }
+
+    fun setRemoteCommands(commands: List<RemoteCommand>) {
+        _remoteCommands.value = commands
+    }
+
+    fun setCommandResult(feedback: CommandFeedback?) {
+        _lastCommandResult.value = feedback
     }
 
     fun log(tag: String, message: String) {

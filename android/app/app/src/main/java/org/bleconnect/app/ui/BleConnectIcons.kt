@@ -49,6 +49,28 @@ object BleConnectIcons {
         }
     }
 
+    val Commands: ImageVector by lazy {
+        strokeIcon("Commands") {
+            path(
+                stroke = strokeBrush,
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(3.5f, 5f)
+                lineTo(20.5f, 5f)
+                lineTo(20.5f, 19f)
+                lineTo(3.5f, 19f)
+                close()
+                moveTo(7.5f, 9.5f)
+                lineTo(10.5f, 12f)
+                lineTo(7.5f, 14.5f)
+                moveTo(12.5f, 14.5f)
+                lineTo(16.5f, 14.5f)
+            }
+        }
+    }
+
     val Files: ImageVector by lazy {
         strokeIcon("Files") {
             path(

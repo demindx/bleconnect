@@ -183,8 +183,16 @@ pub trait PairingPort: Send + Sync {
     async fn pair(&self, address: &str) -> Result<BluetoothDevice, PortError>;
 }
 
-/// Accepts incoming Bluetooth Classic RFCOMM connections on Linux.
+/// Accepts incoming Bluetooth Classic RFCOMM connections.
 #[async_trait]
 pub trait RfcommAcceptor: Send + Sync {
     async fn accept(&self) -> Result<(PeerInfo, Box<dyn PacketLink>), PortError>;
+}
+
+/// Grants optional Android permissions (`READ_LOGS`, `SYSTEM_ALERT_WINDOW`)
+/// for seamless background Phone -> PC clipboard sync via built-in ADB.
+#[async_trait]
+pub trait AndroidSetupPort: Send + Sync {
+    async fn grant_seamless_clipboard_usb(&self) -> Result<String, PortError>;
+    async fn grant_seamless_clipboard_tcp(&self, address: &str) -> Result<String, PortError>;
 }

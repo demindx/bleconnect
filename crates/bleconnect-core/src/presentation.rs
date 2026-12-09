@@ -13,8 +13,9 @@ use tokio::sync::{watch, Mutex};
 
 use crate::clipboard_service::ClipboardService;
 use crate::ports::{
-    AppSettings, AutostartPort, BluetoothDevice, ConnectionState, FileSource, PairingPort,
-    PeerInfo, PortError, SettingsStore, TransferPhase, TransferProgress, TrustedDeviceStore,
+    AndroidSetupPort, AppSettings, AutostartPort, BluetoothDevice, ConnectionState, FileSource,
+    PairingPort, PeerInfo, PortError, SettingsStore, TransferPhase, TransferProgress,
+    TrustedDeviceStore,
 };
 use crate::session::Session;
 
@@ -31,6 +32,7 @@ pub struct AppSnapshot {
     pub last_error: Option<String>,
     pub last_status: Option<String>,
     pub dark_theme: bool,
+    pub adb_setup_busy: bool,
 }
 
 impl Default for AppSnapshot {
@@ -47,6 +49,7 @@ impl Default for AppSnapshot {
             last_error: None,
             last_status: None,
             dark_theme: true,
+            adb_setup_busy: false,
         }
     }
 }
@@ -60,6 +63,7 @@ pub struct AppController {
     trusted_store: Arc<dyn TrustedDeviceStore>,
     autostart: Arc<dyn AutostartPort>,
     pairing: Option<Arc<dyn PairingPort>>,
+    android_setup: Option<Arc<dyn AndroidSetupPort>>,
 }
 
 impl AppController {
@@ -69,7 +73,7 @@ impl AppController {
         trusted_store: Arc<dyn TrustedDeviceStore>,
         autostart: Arc<dyn AutostartPort>,
     ) -> Arc<Self> {
-        Self::with_pairing(clipboard, settings_store, trusted_store, autostart, None)
+        Self::with_adapters(clipboard, settings_store, trusted_store, autostart, None, None)
     }
 
     pub fn with_pairing(
@@ -78,6 +82,24 @@ impl AppController {
         trusted_store: Arc<dyn TrustedDeviceStore>,
         autostart: Arc<dyn AutostartPort>,
         pairing: Option<Arc<dyn PairingPort>>,
+    ) -> Arc<Self> {
+        Self::with_adapters(
+            clipboard,
+            settings_store,
+            trusted_store,
+            autostart,
+            pairing,
+            None,
+        )
+    }
+
+    pub fn with_adapters(
+        clipboard: Arc<ClipboardService>,
+        settings_store: Arc<dyn SettingsStore>,
+        trusted_store: Arc<dyn TrustedDeviceStore>,
+        autostart: Arc<dyn AutostartPort>,
+        pairing: Option<Arc<dyn PairingPort>>,
+        android_setup: Option<Arc<dyn AndroidSetupPort>>,
     ) -> Arc<Self> {
         let (state_tx, state_rx) = watch::channel(AppSnapshot::default());
         Arc::new(Self {
@@ -89,6 +111,7 @@ impl AppController {
             trusted_store,
             autostart,
             pairing,
+            android_setup,
         })
     }
 
@@ -277,6 +300,66 @@ impl AppController {
         let trusted = self.trusted_store.list().await?;
         self.update(|s| s.trusted_devices = trusted);
         Ok(())
+    }
+
+    pub async fn grant_seamless_clipboard_usb(&self) -> Result<String, PortError> {
+        let Some(ref setup) = self.android_setup else {
+            return Err(PortError::Unavailable(
+                "Android ADB setup adapter unavailable".into(),
+            ));
+        };
+        self.update(|s| {
+            s.adb_setup_busy = true;
+            s.last_error = None;
+            s.last_status = Some("Connecting to Android device via USB ADB...".into());
+        });
+        let result = setup.grant_seamless_clipboard_usb().await;
+        match result {
+            Ok(msg) => {
+                self.update(|s| {
+                    s.adb_setup_busy = false;
+                    s.last_status = Some(msg.clone());
+                });
+                Ok(msg)
+            }
+            Err(err) => {
+                self.update(|s| {
+                    s.adb_setup_busy = false;
+                    s.last_error = Some(err.to_string());
+                });
+                Err(err)
+            }
+        }
+    }
+
+    pub async fn grant_seamless_clipboard_tcp(&self, address: &str) -> Result<String, PortError> {
+        let Some(ref setup) = self.android_setup else {
+            return Err(PortError::Unavailable(
+                "Android ADB setup adapter unavailable".into(),
+            ));
+        };
+        self.update(|s| {
+            s.adb_setup_busy = true;
+            s.last_error = None;
+            s.last_status = Some(format!("Connecting to {address} via ADB TCP...") );
+        });
+        let result = setup.grant_seamless_clipboard_tcp(address).await;
+        match result {
+            Ok(msg) => {
+                self.update(|s| {
+                    s.adb_setup_busy = false;
+                    s.last_status = Some(msg.clone());
+                });
+                Ok(msg)
+            }
+            Err(err) => {
+                self.update(|s| {
+                    s.adb_setup_busy = false;
+                    s.last_error = Some(err.to_string());
+                });
+                Err(err)
+            }
+        }
     }
 
     fn update<F: FnOnce(&mut AppSnapshot)>(&self, f: F) {

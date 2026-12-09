@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+adb_client = { version = "4.0", default-features = false, features = ["usb"] }
 async-trait.workspace = true
 bleconnect-core = { path = "../bleconnect-core" }
 directories.workspace = true

@@ -10,6 +10,7 @@
 //!      crates (causes unnecessary cross-crate coupling for shared filesystem
 //!      and JSON storage adapters and spreads `#[cfg(target_os)]` into `main.rs`).
 
+pub mod android_setup;
 pub mod filesystem;
 pub mod settings;
 pub mod trusted_devices;
@@ -23,8 +24,8 @@ pub mod windows;
 use std::sync::Arc;
 
 use bleconnect_core::ports::{
-    AutostartPort, ClipboardPort, ClipboardSnapshot, ClipboardWatcher, PairingPort, PortError,
-    RfcommAcceptor,
+    AndroidSetupPort, AutostartPort, ClipboardPort, ClipboardSnapshot, ClipboardWatcher,
+    PairingPort, PortError, RfcommAcceptor,
 };
 use tracing::warn;
 
@@ -93,6 +94,11 @@ pub fn autostart() -> Arc<dyn AutostartPort> {
     {
         Arc::new(windows::autostart::WindowsAutostart::default_entry())
     }
+}
+
+/// Returns the built-in pure-Rust ADB setup adapter (Linux + Windows).
+pub fn android_setup() -> Arc<dyn AndroidSetupPort> {
+    Arc::new(android_setup::RustAdbSetup)
 }
 
 /// Returns the platform clipboard reader/writer and optional change watcher.

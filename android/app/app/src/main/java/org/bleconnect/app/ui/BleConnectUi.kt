@@ -1,8 +1,11 @@
 package org.bleconnect.app.ui
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -69,6 +72,7 @@ import java.util.Date
 import java.util.Locale
 import org.bleconnect.app.AppGraph
 import org.bleconnect.app.data.SafFiles
+import org.bleconnect.app.service.BackgroundClipboardWatcher
 import org.bleconnect.app.service.BleConnectService
 import org.bleconnect.app.state.ConnectionStatus
 import org.bleconnect.app.transfer.ClipboardSendOutcome
@@ -702,6 +706,8 @@ private fun SettingsScreen(graph: AppGraph) {
 
     val btGranted = context.isGranted(Manifest.permission.BLUETOOTH_CONNECT, needsRuntime = Build.VERSION.SDK_INT >= 31)
     val notifGranted = context.isGranted(Manifest.permission.POST_NOTIFICATIONS, needsRuntime = Build.VERSION.SDK_INT >= 33)
+    val readLogsGranted = BackgroundClipboardWatcher.hasReadLogs(context)
+    val overlayGranted = BackgroundClipboardWatcher.hasOverlay(context)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -722,6 +728,64 @@ private fun SettingsScreen(graph: AppGraph) {
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                 )
                 PermissionRow("Notifications", notifGranted, ext)
+            }
+        }
+
+        item {
+            M3Card {
+                Text(
+                    text = "Seamless clipboard (Phone → PC)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = if (readLogsGranted && overlayGranted) {
+                        "Active — copying text in any app syncs to PC automatically"
+                    } else {
+                        "Grant both permissions once via ADB for automatic background sync"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                PermissionRow("Read device logs (READ_LOGS)", readLogsGranted, ext)
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 8.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                )
+                PermissionRow("Appear on top (Overlay)", overlayGranted, ext)
+                if (!readLogsGranted || !overlayGranted) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Text(
+                            text = "adb shell pm grant ${context.packageName} android.permission.READ_LOGS\n" +
+                                "adb shell appops set ${context.packageName} SYSTEM_ALERT_WINDOW allow",
+                            modifier = Modifier.padding(10.dp),
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (!overlayGranted) {
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedButton(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                val intent = Intent(
+                                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                    Uri.parse("package:${context.packageName}"),
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                runCatching { context.startActivity(intent) }
+                            },
+                        ) {
+                            Text("Open Appear on top settings")
+                        }
+                    }
+                }
             }
         }
 

@@ -76,6 +76,11 @@ Click the BLEConnect icon in your system tray to toggle clipboard sync, ring you
 
 - **Clipboard (Linux -> Phone):** Copy any text on Linux; when **Clipboard sync** is enabled it is pushed to Android automatically (or use the **Quick clipboard** input on **Overview** and press `Enter`).
 - **Clipboard (Phone -> Linux):** Tap **Send phone clipboard to PC** in the Android app or **Send clipboard** directly in the persistent notification.
+  - *Optional seamless background sync (Android 10+):* Grant `READ_LOGS` and `SYSTEM_ALERT_WINDOW` once via ADB so copying text in any Android app syncs to your PC automatically:
+    ```sh
+    adb shell pm grant org.bleconnect.app android.permission.READ_LOGS
+    adb shell appops set org.bleconnect.app SYSTEM_ALERT_WINDOW allow
+    ```
 - **Files (Linux -> Phone):** Open the **Files** tab, click **Browse** (or drag and drop any file onto the window), and click **Send**. Received files on Android are saved to `Downloads/BLEConnect`.
 - **Files (Phone -> Linux):** Open **Files** on Android, tap **Pick and send file**, and pick any document or photo. Received files on Linux are saved to `~/Downloads/bleconnect` (configurable in **Settings**).
 - **Find Phone:** Click **Find phone** on the Linux **Overview** tab or in the tray menu; tap **Stop ringing** on either device to silence it.

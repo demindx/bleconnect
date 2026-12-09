@@ -12,6 +12,9 @@ pub const PONG: &str = "pong";
 pub const FIND_PHONE: &str = "find_phone";
 pub const FIND_PHONE_STOP: &str = "find_phone_stop";
 pub const FILE_INCOMING: &str = "file_incoming";
+pub const COMMANDS_SYNC: &str = "commands_sync";
+pub const COMMAND_RUN: &str = "command_run";
+pub const COMMAND_RESULT: &str = "command_result";
 pub const ERROR: &str = "error";
 
 pub const FILE_OFFER: &str = "file_offer";
@@ -30,6 +33,9 @@ pub const CONTROL_TYPES: &[&str] = &[
     FIND_PHONE,
     FIND_PHONE_STOP,
     FILE_INCOMING,
+    COMMANDS_SYNC,
+    COMMAND_RUN,
+    COMMAND_RESULT,
     ERROR,
 ];
 

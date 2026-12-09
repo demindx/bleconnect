@@ -13,6 +13,9 @@ const val PONG = "pong"
 const val FIND_PHONE = "find_phone"
 const val FIND_PHONE_STOP = "find_phone_stop"
 const val FILE_INCOMING = "file_incoming"
+const val COMMANDS_SYNC = "commands_sync"
+const val COMMAND_RUN = "command_run"
+const val COMMAND_RESULT = "command_result"
 const val ERROR = "error"
 
 const val FILE_OFFER = "file_offer"
@@ -32,6 +35,9 @@ val CONTROL_TYPES: Set<String> = setOf(
     FIND_PHONE,
     FIND_PHONE_STOP,
     FILE_INCOMING,
+    COMMANDS_SYNC,
+    COMMAND_RUN,
+    COMMAND_RESULT,
     ERROR,
 )
 

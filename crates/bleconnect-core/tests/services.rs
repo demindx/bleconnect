@@ -464,3 +464,63 @@ async fn app_controller_persists_settings_and_toggles_theme() {
     ctrl.forget_device("aa:bb:cc:dd:ee:ff").await.unwrap();
     assert!(ctrl.snapshot().trusted_devices.is_empty());
 }
+
+struct FakeCommandExecutor(Mutex<Vec<String>>);
+
+#[async_trait]
+impl bleconnect_core::ports::CommandExecutorPort for FakeCommandExecutor {
+    async fn execute(&self, command: &str) -> bleconnect_core::ports::CommandExecutionResult {
+        self.0.lock().await.push(command.to_string());
+        bleconnect_core::ports::CommandExecutionResult {
+            ok: true,
+            exit_code: Some(0),
+            message: format!("ran {command}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn app_controller_enforces_command_allowlist_and_seeds_defaults() {
+    let clipboard = Arc::new(ClipboardService::new(FakeClipboard::new(), true));
+    let settings = Arc::new(FakeSettingsStore(Mutex::new(AppSettings::default())));
+    let trusted = Arc::new(FakeTrustedStore(Mutex::new(Vec::new())));
+    let autostart = Arc::new(FakeAutostart(Mutex::new(false)));
+    let exec = Arc::new(FakeCommandExecutor(Mutex::new(Vec::new())));
+    let defaults = vec![bleconnect_core::ports::RemoteCommand {
+        id: "shutdown".into(),
+        name: "Shutdown PC".into(),
+        command: "systemctl poweroff".into(),
+    }];
+
+    let ctrl = AppController::with_full_adapters(
+        clipboard,
+        settings,
+        trusted,
+        autostart,
+        None,
+        None,
+        Some(exec.clone()),
+        defaults,
+    );
+    ctrl.initialize().await;
+    assert_eq!(ctrl.snapshot().settings.commands.len(), 1);
+
+    // Allowed command executes via port.
+    let ok_res = ctrl.run_command_by_id("shutdown", false).await;
+    assert!(ok_res.ok);
+    assert_eq!(exec.0.lock().await.as_slice(), &["systemctl poweroff"]);
+
+    // Unknown command ID is strictly rejected.
+    let denied = ctrl.run_command_by_id("rm -rf /", false).await;
+    assert!(!denied.ok);
+    assert_eq!(exec.0.lock().await.len(), 1);
+
+    // Custom command add + remove.
+    ctrl.add_command("Ping".into(), "echo hi".into())
+        .await
+        .unwrap();
+    assert_eq!(ctrl.snapshot().settings.commands.len(), 2);
+    let added_id = ctrl.snapshot().settings.commands[1].id.clone();
+    ctrl.remove_command(&added_id).await.unwrap();
+    assert_eq!(ctrl.snapshot().settings.commands.len(), 1);
+}

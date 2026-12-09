@@ -27,6 +27,7 @@ use crate::theme::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
     Overview,
+    Commands,
     Files,
     Devices,
     Settings,
@@ -36,6 +37,7 @@ impl NavTab {
     fn title(self) -> &'static str {
         match self {
             NavTab::Overview => "Overview",
+            NavTab::Commands => "Commands",
             NavTab::Files => "Files",
             NavTab::Devices => "Devices",
             NavTab::Settings => "Settings",
@@ -45,6 +47,7 @@ impl NavTab {
     fn subtitle(self) -> &'static str {
         match self {
             NavTab::Overview => "Connection status, quick clipboard, and phone finder",
+            NavTab::Commands => "Custom PC shell commands synced to your phone & SmartHome tiles",
             NavTab::Files => "Send files to your phone or monitor active transfers",
             NavTab::Devices => "Manage trusted Bluetooth phones and pair new devices",
             NavTab::Settings => "Synchronization, appearance, and download preferences",
@@ -54,6 +57,7 @@ impl NavTab {
     fn icon(self) -> M3Icon {
         match self {
             NavTab::Overview => M3Icon::Overview,
+            NavTab::Commands => M3Icon::Commands,
             NavTab::Files => M3Icon::Files,
             NavTab::Devices => M3Icon::Devices,
             NavTab::Settings => M3Icon::Settings,
@@ -70,6 +74,8 @@ pub struct BleConnectWindow {
     clipboard_draft: String,
     file_path_draft: String,
     adb_tcp_draft: String,
+    cmd_name_draft: String,
+    cmd_shell_draft: String,
 }
 
 impl BleConnectWindow {
@@ -88,6 +94,8 @@ impl BleConnectWindow {
             clipboard_draft: String::new(),
             file_path_draft: String::new(),
             adb_tcp_draft: String::new(),
+            cmd_name_draft: String::new(),
+            cmd_shell_draft: String::new(),
         }
     }
 
@@ -145,6 +153,7 @@ impl BleConnectWindow {
 
         for tab in [
             NavTab::Overview,
+            NavTab::Commands,
             NavTab::Files,
             NavTab::Devices,
             NavTab::Settings,
@@ -357,6 +366,119 @@ impl BleConnectWindow {
                     self.trigger_send_clipboard();
                 }
             });
+        });
+    }
+
+    fn render_commands(&mut self, ui: &mut egui::Ui, p: &M3Palette, snap: &AppSnapshot) {
+        m3_card(ui, p, |ui| {
+            ui.horizontal(|ui| {
+                m3_icon_badge(
+                    ui,
+                    M3Icon::Commands,
+                    p.primary_container,
+                    p.on_primary_container,
+                    40.0,
+                );
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new("Add custom command").strong().size(16.0));
+                    ui.label(
+                        RichText::new(
+                            "Commands are stored strictly on this PC; only names & IDs sync to your phone",
+                        )
+                        .size(12.5)
+                        .color(p.on_surface_variant),
+                    );
+                });
+            });
+
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.cmd_name_draft)
+                        .hint_text("Name (e.g. Lock screen)")
+                        .margin(Margin::symmetric(12.0, 10.0))
+                        .desired_width(180.0),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.cmd_shell_draft)
+                        .hint_text("Shell command (e.g. systemctl poweroff)")
+                        .margin(Margin::symmetric(12.0, 10.0))
+                        .desired_width((ui.available_width() - 96.0).max(140.0)),
+                );
+                let can_add = !self.cmd_name_draft.trim().is_empty()
+                    && !self.cmd_shell_draft.trim().is_empty();
+                if m3_filled_button(ui, p, "Add", can_add).clicked() {
+                    let name = std::mem::take(&mut self.cmd_name_draft);
+                    let shell = std::mem::take(&mut self.cmd_shell_draft);
+                    let ctrl = Arc::clone(&self.controller);
+                    self.runtime.spawn(async move {
+                        if let Err(err) = ctrl.add_command(name, shell).await {
+                            ctrl.set_error(Some(err.to_string()));
+                        }
+                    });
+                }
+            });
+        });
+
+        ui.add_space(12.0);
+        m3_card(ui, p, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Configured commands").strong().size(16.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if m3_outlined_button(ui, p, "Reset defaults", true).clicked() {
+                        let ctrl = Arc::clone(&self.controller);
+                        self.runtime.spawn(async move {
+                            let _ = ctrl.reset_default_commands().await;
+                        });
+                    }
+                });
+            });
+
+            ui.add_space(10.0);
+            if snap.settings.commands.is_empty() {
+                ui.label(
+                    RichText::new("No commands configured. Add one above or click Reset defaults.")
+                        .size(13.0)
+                        .color(p.on_surface_variant),
+                );
+            } else {
+                for (idx, cmd) in snap.settings.commands.iter().enumerate() {
+                    if idx > 0 {
+                        ui.add_space(6.0);
+                        m3_divider(ui, p);
+                        ui.add_space(6.0);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(RichText::new(&cmd.name).strong().size(14.5));
+                            ui.label(
+                                RichText::new(&cmd.command)
+                                    .monospace()
+                                    .size(12.0)
+                                    .color(p.on_surface_variant),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if m3_outlined_button(ui, p, "Delete", true).clicked() {
+                                let id = cmd.id.clone();
+                                let ctrl = Arc::clone(&self.controller);
+                                self.runtime.spawn(async move {
+                                    let _ = ctrl.remove_command(&id).await;
+                                });
+                            }
+                            if m3_tonal_button(ui, p, "Test", true).clicked() {
+                                let id = cmd.id.clone();
+                                let ctrl = Arc::clone(&self.controller);
+                                self.runtime.spawn(async move {
+                                    let _ = ctrl.run_command_by_id(&id, false).await;
+                                });
+                            }
+                        });
+                    });
+                }
+            }
         });
     }
 
@@ -959,6 +1081,7 @@ impl eframe::App for BleConnectWindow {
 
                 egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
                     NavTab::Overview => self.render_overview(ui, &palette, &snap),
+                    NavTab::Commands => self.render_commands(ui, &palette, &snap),
                     NavTab::Files => self.render_files(ui, &palette, &snap),
                     NavTab::Devices => self.render_devices(ui, &palette, &snap),
                     NavTab::Settings => self.render_settings(ui, &palette, &snap),

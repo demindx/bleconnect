@@ -72,6 +72,7 @@ async fn xdg_settings_trusted_devices_and_autostart_roundtrip() {
         clipboard_enabled: false,
         download_dir: "/tmp/downloads".into(),
         autostart: true,
+        ..AppSettings::default()
     };
     settings_store.save(&custom).await.unwrap();
     assert_eq!(settings_store.load().await.unwrap(), custom);

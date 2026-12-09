@@ -86,9 +86,10 @@ private enum class NavDestination(
     val icon: ImageVector,
 ) {
     OVERVIEW("Overview", "Connection status, quick clipboard, and phone finder", BleConnectIcons.Overview),
+    COMMANDS("Commands", "Run PC shell commands or pin them to SmartHome controls", BleConnectIcons.Commands),
     FILES("Files", "Send files to your PC or monitor active transfers", BleConnectIcons.Files),
-    DEVICES("Devices", "Select your paired Linux PC for RFCOMM sync", BleConnectIcons.Devices),
-    SETTINGS("Settings", "Permissions, service status, and activity log", BleConnectIcons.Settings),
+    DEVICES("Devices", "Select your paired Linux/Windows PC for RFCOMM sync", BleConnectIcons.Devices),
+    SETTINGS("Settings", "Permissions, seamless clipboard, and activity log", BleConnectIcons.Settings),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -197,6 +198,7 @@ fun BleConnectUi(graph: AppGraph) {
                         graph = graph,
                         onOpenFiles = { selectedTab = NavDestination.FILES.ordinal },
                     )
+                    NavDestination.COMMANDS -> CommandsScreen(graph)
                     NavDestination.FILES -> FilesScreen(graph)
                     NavDestination.DEVICES -> DevicesScreen(graph)
                     NavDestination.SETTINGS -> SettingsScreen(graph)
@@ -415,6 +417,121 @@ private fun OverviewScreen(graph: AppGraph, onOpenFiles: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun CommandsScreen(graph: AppGraph) {
+    val connection by graph.appState.connection.collectAsState()
+    val commands by graph.appState.remoteCommands.collectAsState()
+    val lastResult by graph.appState.lastCommandResult.collectAsState()
+    val ext = LocalExtendedColors.current
+    val connected = connection == ConnectionStatus.CONNECTED
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        lastResult?.let { res ->
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(14.dp),
+                color = if (res.ok) ext.successContainer else MaterialTheme.colorScheme.errorContainer,
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 14.dp, top = 6.dp, bottom = 6.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${res.commandId}: ${res.message.ifBlank { if (res.ok) "Executed" else "Failed" }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = if (res.ok) ext.onSuccessContainer else MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = { graph.appState.setCommandResult(null) },
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            imageVector = BleConnectIcons.Close,
+                            contentDescription = "Dismiss",
+                            tint = if (res.ok) ext.onSuccessContainer else MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        M3Card {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                IconBadge(
+                    icon = BleConnectIcons.Commands,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    size = 40.dp,
+                )
+                Column {
+                    Text(
+                        text = "PC Commands",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Configure commands on your PC. You can also pin them in Quick Settings → Device control.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            if (commands.isEmpty()) {
+                Text(
+                    text = "No commands synced yet. Connect to your PC running BLEConnect to receive your command list.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                commands.forEachIndexed { idx, cmd ->
+                    if (idx > 0) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = cmd.name,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        FilledTonalButton(
+                            enabled = connected,
+                            onClick = { graph.session.runRemoteCommand(cmd.id) },
+                        ) {
+                            Text("Run")
+                        }
+                    }
+                }
             }
         }
 

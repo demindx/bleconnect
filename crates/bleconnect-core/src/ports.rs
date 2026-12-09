@@ -40,11 +40,46 @@ pub struct ClipboardSnapshot {
     pub sensitive: bool,
 }
 
+/// User-configured PC shell command (stored strictly on the PC allowlist).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteCommand {
+    pub id: String,
+    pub name: String,
+    pub command: String,
+}
+
+/// Wire-safe summary sent to the trusted Android phone (never includes shell text).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteCommandSummary {
+    pub id: String,
+    pub name: String,
+}
+
+impl From<&RemoteCommand> for RemoteCommandSummary {
+    fn from(c: &RemoteCommand) -> Self {
+        Self {
+            id: c.id.clone(),
+            name: c.name.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandExecutionResult {
+    pub ok: bool,
+    pub exit_code: Option<i32>,
+    pub message: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
     pub clipboard_enabled: bool,
     pub download_dir: String,
     pub autostart: bool,
+    #[serde(default)]
+    pub commands: Vec<RemoteCommand>,
+    #[serde(default)]
+    pub commands_customized: bool,
 }
 
 impl Default for AppSettings {
@@ -53,6 +88,8 @@ impl Default for AppSettings {
             clipboard_enabled: true,
             download_dir: "~/Downloads/bleconnect".to_string(),
             autostart: false,
+            commands: Vec::new(),
+            commands_customized: false,
         }
     }
 }
@@ -195,4 +232,10 @@ pub trait RfcommAcceptor: Send + Sync {
 pub trait AndroidSetupPort: Send + Sync {
     async fn grant_seamless_clipboard_usb(&self) -> Result<String, PortError>;
     async fn grant_seamless_clipboard_tcp(&self, address: &str) -> Result<String, PortError>;
+}
+
+/// Executes an allowlisted shell command on the local PC.
+#[async_trait]
+pub trait CommandExecutorPort: Send + Sync {
+    async fn execute(&self, command: &str) -> CommandExecutionResult;
 }

@@ -5,7 +5,9 @@ import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import com.google.gson.JsonArray
 import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -20,6 +22,9 @@ import org.bleconnect.app.data.ContentUriFileSource
 import org.bleconnect.app.data.FindPhonePlayer
 import org.bleconnect.app.data.MediaStoreFileStore
 import org.bleconnect.app.protocol.CLIPBOARD
+import org.bleconnect.app.protocol.COMMANDS_SYNC
+import org.bleconnect.app.protocol.COMMAND_RESULT
+import org.bleconnect.app.protocol.COMMAND_RUN
 import org.bleconnect.app.protocol.FILE_ACCEPT
 import org.bleconnect.app.protocol.FILE_CANCEL
 import org.bleconnect.app.protocol.FILE_CHUNK
@@ -35,7 +40,9 @@ import org.bleconnect.app.rfcomm.RfcommLink
 import org.bleconnect.app.rfcomm.TransferController
 import org.bleconnect.app.state.AppState
 import org.bleconnect.app.state.BondedPeer
+import org.bleconnect.app.state.CommandFeedback
 import org.bleconnect.app.state.ConnectionStatus
+import org.bleconnect.app.state.RemoteCommand
 import org.bleconnect.app.transfer.ClipboardSendOutcome
 import org.bleconnect.app.transfer.FileSink
 import org.bleconnect.app.transfer.TransferDirection
@@ -48,6 +55,7 @@ private const val TAG = "session"
 private const val APP_VERSION = "0.2.0"
 private const val PREFS_NAME = "bleconnect_prefs"
 private const val KEY_SELECTED_PEER = "selected_peer"
+private const val KEY_REMOTE_COMMANDS = "remote_commands"
 private const val CHUNK_SIZE = 64 * 1024
 private const val MAX_FILE_SIZE = 1024L * 1024L * 1024L
 
@@ -103,7 +111,51 @@ class SessionController(
 
     init {
         appState.setSelectedPeer(prefs.getString(KEY_SELECTED_PEER, null))
+        appState.setRemoteCommands(loadCachedCommands())
         refreshBondedPeers()
+    }
+
+    private fun loadCachedCommands(): List<RemoteCommand> {
+        val raw = prefs.getString(KEY_REMOTE_COMMANDS, null) ?: return emptyList()
+        return try {
+            val arr = JsonParser.parseString(raw).asJsonArray
+            arr.mapNotNull { el ->
+                val obj = el.asJsonObject
+                val id = jsonString(obj.get("id")) ?: return@mapNotNull null
+                val name = jsonString(obj.get("name")) ?: return@mapNotNull null
+                RemoteCommand(id, name)
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun saveCachedCommands(commands: List<RemoteCommand>) {
+        val arr = JsonArray()
+        commands.forEach { cmd ->
+            val obj = JsonObject().apply {
+                addProperty("id", cmd.id)
+                addProperty("name", cmd.name)
+            }
+            arr.add(obj)
+        }
+        prefs.edit().putString(KEY_REMOTE_COMMANDS, arr.toString()).apply()
+    }
+
+    fun runRemoteCommand(commandId: String): Boolean {
+        val link = activeLink ?: return false
+        if (appState.connection.value != ConnectionStatus.CONNECTED) return false
+        scope.launch {
+            try {
+                val body = JsonObject().apply { addProperty("command_id", commandId) }
+                link.send(Packet(COMMAND_RUN, body))
+                appState.log(TAG, "sent command_run: $commandId")
+            } catch (err: Exception) {
+                appState.setCommandResult(CommandFeedback(commandId, false, err.message ?: "send failed"))
+                appState.log(TAG, "command_run send failed: ${err.message}")
+            }
+        }
+        return true
     }
 
     fun refreshBondedPeers() {
@@ -328,6 +380,8 @@ class SessionController(
     private suspend fun handleIncoming(link: RfcommLink, packet: Packet) {
         when (packet.type) {
             CLIPBOARD -> applyClipboard(packet)
+            COMMANDS_SYNC -> applyCommandsSync(packet)
+            COMMAND_RESULT -> applyCommandResult(packet)
             FILE_OFFER -> handleFileOffer(link, packet)
             FILE_CHUNK -> handleFileChunk(link, packet)
             FILE_COMPLETE -> handleFileComplete(link, packet)
@@ -346,6 +400,29 @@ class SessionController(
         lastReceived = text
         lastRemoteWriteMs = System.currentTimeMillis()
         appState.log(TAG, "clipboard received from PC")
+    }
+
+    private fun applyCommandsSync(packet: Packet) {
+        val arr = packet.body.getAsJsonArray("commands") ?: return
+        val list = arr.mapNotNull { el ->
+            if (!el.isJsonObject) return@mapNotNull null
+            val obj = el.asJsonObject
+            val id = jsonString(obj.get("id"))?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val name = jsonString(obj.get("name"))?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            RemoteCommand(id, name)
+        }
+        appState.setRemoteCommands(list)
+        saveCachedCommands(list)
+        appState.log(TAG, "synced ${list.size} PC commands")
+    }
+
+    private fun applyCommandResult(packet: Packet) {
+        val id = jsonString(packet.body.get("command_id")) ?: return
+        val ok = packet.body.get("ok")?.asBoolean == true
+        val msg = jsonString(packet.body.get("message"))
+            ?: if (ok) "Executed" else "Failed"
+        appState.setCommandResult(CommandFeedback(id, ok, msg))
+        appState.log(TAG, "command $id result: ok=$ok $msg")
     }
 
     private suspend fun handleFileOffer(link: RfcommLink, offer: Packet) {

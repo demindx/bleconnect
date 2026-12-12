@@ -7,7 +7,6 @@
 //! to `AppController` on the Tokio runtime; never imports BlueZ directly.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1213,75 +1212,109 @@ fn pick_file_dialog() -> Option<String> {
     }
 }
 
-/// Spawn the Material 3 `egui` window on a dedicated short-lived OS thread.
+/// Open the Material 3 `egui` window on the caller thread, reusing `eframe`'s
+/// thread-local `winit::EventLoop` across open/close cycles.
 ///
-/// Pattern: Isolated UI Thread (`with_any_thread`)
+/// Pattern: Single-Thread Reused EventLoop + Wayland Post-Close Roundtrip
 /// Where: crates/bleconnect-desktop/src/settings_window.rs
-/// Why: `eframe` 0.29 caches its `winit::EventLoop` in a `thread_local!` when
-///      `run_and_return` is enabled. On Wayland (e.g. Niri), `winit::Window::drop`
-///      defers `xdg_toplevel` destruction to the next event-loop tick, which never
-///      runs after `run_app_on_demand` returns, leaving a frozen window that ignores
-///      `Win+Q`. Running each window session on a fresh OS thread guarantees the
-///      `thread_local!` `EventLoop` and its Wayland connection are dropped on close,
-///      destroying the surface immediately while keeping the tray process alive.
-/// Rejected alternative: calling `eframe::run_native` repeatedly on the main thread
-///      (leaves a zombie Wayland surface after `CloseRequested`).
-pub fn spawn_settings_window(
-    controller: Arc<AppController>,
-    runtime: Handle,
-    stop_rx: watch::Receiver<bool>,
-    window_open: Arc<AtomicBool>,
-) {
-    if window_open
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return;
-    }
-
-    let spawn_res = std::thread::Builder::new()
-        .name("bleconnect-ui".into())
-        .spawn(move || {
-            let res = run_settings_window(controller, runtime, stop_rx);
-            window_open.store(false, Ordering::SeqCst);
-            if let Err(err) = res {
-                tracing::error!("window error: {err}");
-            }
-        });
-    if let Err(err) = spawn_res {
-        tracing::error!("failed to spawn UI thread: {err}");
-    }
-}
-
+/// Why: `winit` 0.30 forbids creating more than one `EventLoop` per process
+///      (`EventLoop can't be recreated`), so spawning a new thread per window
+///      open fails on the second open. Reusing `eframe`'s thread-local
+///      `EventLoop` on the main thread allows unlimited open/close cycles, and
+///      calling `wl_display_roundtrip` immediately after `run_native` returns
+///      flushes the deferred `xdg_toplevel.destroy` on Wayland compositors
+///      (e.g., Niri) so `Win+Q` destroys the window surface immediately.
+/// Rejected alternative: spawning a fresh OS thread per open (hits winit's
+///      process-wide `EventLoop` single-creation guard on reopen).
 pub fn run_settings_window(
     controller: Arc<AppController>,
     runtime: Handle,
     stop_rx: watch::Receiver<bool>,
 ) -> eframe::Result<()> {
+    #[cfg(target_os = "linux")]
+    let wl_display = Arc::new(std::sync::atomic::AtomicPtr::<std::ffi::c_void>::new(
+        std::ptr::null_mut(),
+    ));
+    #[cfg(target_os = "linux")]
+    let wl_surface = Arc::new(std::sync::atomic::AtomicPtr::<std::ffi::c_void>::new(
+        std::ptr::null_mut(),
+    ));
+    #[cfg(target_os = "linux")]
+    let wl_display_capture = Arc::clone(&wl_display);
+    #[cfg(target_os = "linux")]
+    let wl_surface_capture = Arc::clone(&wl_surface);
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([760.0, 540.0])
             .with_min_inner_size([620.0, 440.0])
             .with_title("BLEConnect"),
-        event_loop_builder: Some(Box::new(|builder| {
-            #[cfg(target_os = "linux")]
-            {
-                use winit::platform::wayland::EventLoopBuilderExtWayland;
-                use winit::platform::x11::EventLoopBuilderExtX11;
-                EventLoopBuilderExtWayland::with_any_thread(builder, true);
-                EventLoopBuilderExtX11::with_any_thread(builder, true);
-            }
-            #[cfg(target_os = "windows")]
-            {
-                use winit::platform::windows::EventLoopBuilderExtWindows;
-                EventLoopBuilderExtWindows::with_any_thread(builder, true);
-            }
-        })),
+        run_and_return: true,
         ..Default::default()
     };
-    eframe::run_native(
+
+    let result = eframe::run_native(
         "BLEConnect",
         options,
-        Box::new(move |_cc| Ok(Box::new(BleConnectWindow::new(controller, runtime, stop_rx)))),
-    )
+        Box::new(move |cc| {
+            #[cfg(target_os = "linux")]
+            {
+                use raw_window_handle::{
+                    HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
+                };
+                if let Ok(handle) = cc.display_handle() {
+                    if let RawDisplayHandle::Wayland(wl) = handle.as_raw() {
+                        wl_display_capture
+                            .store(wl.display.as_ptr(), std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+                if let Ok(handle) = cc.window_handle() {
+                    if let RawWindowHandle::Wayland(wl) = handle.as_raw() {
+                        wl_surface_capture
+                            .store(wl.surface.as_ptr(), std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            }
+            let _ = cc;
+            Ok(Box::new(BleConnectWindow::new(controller, runtime, stop_rx)))
+        }),
+    );
+
+    #[cfg(target_os = "linux")]
+    {
+        let display_ptr = wl_display.load(std::sync::atomic::Ordering::SeqCst);
+        let surface_ptr = wl_surface.load(std::sync::atomic::Ordering::SeqCst);
+        if !display_ptr.is_null() && !surface_ptr.is_null() {
+            unmap_wayland_surface(display_ptr, surface_ptr);
+        }
+    }
+
+    result
+}
+
+#[cfg(target_os = "linux")]
+fn unmap_wayland_surface(display: *mut std::ffi::c_void, surface: *mut std::ffi::c_void) {
+    #[link(name = "wayland-client")]
+    extern "C" {
+        fn wl_proxy_marshal(p: *mut std::ffi::c_void, opcode: u32, ...);
+        fn wl_display_roundtrip(display: *mut std::ffi::c_void) -> std::ffi::c_int;
+    }
+    const WL_SURFACE_ATTACH: u32 = 1;
+    const WL_SURFACE_COMMIT: u32 = 6;
+    // SAFETY: `surface` and `display` belong to the live thread-local winit
+    // Wayland EventLoop. `winit`'s `Window::drop` only sets `closed = true`
+    // and defers `wl_surface.destroy` until the next `EventLoop` tick.
+    // Attaching a NULL buffer + committing unmaps the `xdg_toplevel` per
+    // xdg-shell §4.2 so compositors (e.g. Niri) remove the window immediately.
+    unsafe {
+        wl_proxy_marshal(
+            surface,
+            WL_SURFACE_ATTACH,
+            std::ptr::null_mut::<std::ffi::c_void>(),
+            0i32,
+            0i32,
+        );
+        wl_proxy_marshal(surface, WL_SURFACE_COMMIT);
+        let _ = wl_display_roundtrip(display);
+    }
 }

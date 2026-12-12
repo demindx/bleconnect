@@ -384,16 +384,25 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
         }
     });
 
-    let window_open = Arc::new(std::sync::atomic::AtomicBool::new(false));
     while let Some(cmd) = rt.block_on(ui_rx.recv()) {
         match cmd {
             TrayCommand::OpenWindow => {
-                settings_window::spawn_settings_window(
+                if let Err(err) = settings_window::run_settings_window(
                     Arc::clone(&controller),
                     handle.clone(),
                     stop_rx.clone(),
-                    Arc::clone(&window_open),
-                );
+                ) {
+                    tracing::error!("window error: {err}");
+                }
+                // Drain duplicate OpenWindow clicks queued while the window was open.
+                while let Ok(pending) = ui_rx.try_recv() {
+                    if matches!(pending, TrayCommand::Quit) {
+                        let _ = stop_tx.send(true);
+                        #[cfg(target_os = "linux")]
+                        linux_tray_handle.shutdown();
+                        return;
+                    }
+                }
             }
             TrayCommand::Quit => break,
         }

@@ -64,7 +64,8 @@ final class ProtocolVectorsTests: XCTestCase {
                 }
 
             case "rfcomm_decode_error":
-                let rawFrame = decodeHexPrefixed(try XCTUnwrap(inputs["frame"] as? String))
+                let rawHex = try XCTUnwrap((inputs["hex"] as? String) ?? (inputs["frame"] as? String))
+                let rawFrame = decodeHexPrefixed(rawHex)
                 XCTAssertThrowsError(try Packet.decode(rawFrame), "expected decode error in \(name)")
 
             case "rfcomm_encode_error":

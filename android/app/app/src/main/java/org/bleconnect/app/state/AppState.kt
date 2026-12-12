@@ -40,6 +40,9 @@ class AppState {
     private val _notificationsEnabled = MutableStateFlow(true)
     val notificationsEnabled: StateFlow<Boolean> = _notificationsEnabled.asStateFlow()
 
+    private val _mutedNotificationPackages = MutableStateFlow<Set<String>>(emptySet())
+    val mutedNotificationPackages: StateFlow<Set<String>> = _mutedNotificationPackages.asStateFlow()
+
     private val _peerAddress = MutableStateFlow<String?>(null)
     val peerAddress: StateFlow<String?> = _peerAddress.asStateFlow()
 
@@ -90,6 +93,10 @@ class AppState {
 
     fun setNotificationsEnabled(enabled: Boolean) {
         _notificationsEnabled.value = enabled
+    }
+
+    fun setMutedNotificationPackages(packages: Set<String>) {
+        _mutedNotificationPackages.value = packages
     }
 
     fun setPeer(address: String?, name: String? = null) {

@@ -95,6 +95,8 @@ pub struct AppSettings {
     pub clipboard_enabled: bool,
     #[serde(default = "default_true")]
     pub notifications_enabled: bool,
+    #[serde(default = "default_true")]
+    pub skip_running_app_notifications: bool,
     pub download_dir: String,
     pub autostart: bool,
     #[serde(default)]
@@ -108,6 +110,7 @@ impl Default for AppSettings {
         Self {
             clipboard_enabled: true,
             notifications_enabled: true,
+            skip_running_app_notifications: true,
             download_dir: "~/Downloads/bleconnect".to_string(),
             autostart: false,
             commands: Vec::new(),
@@ -267,4 +270,10 @@ pub trait CommandExecutorPort: Send + Sync {
 pub trait NotificationPort: Send + Sync {
     async fn show(&self, notification: &PhoneNotification) -> Result<(), PortError>;
     async fn dismiss(&self, id: &str) -> Result<(), PortError>;
+
+    /// Returns true if a desktop equivalent of the Android app is currently
+    /// running on this PC (used to suppress duplicate notifications).
+    async fn is_app_running(&self, _package: &str, _app_name: &str) -> bool {
+        false
+    }
 }

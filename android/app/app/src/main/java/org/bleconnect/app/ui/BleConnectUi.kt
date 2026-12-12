@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -43,16 +45,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -819,6 +824,8 @@ private fun SettingsScreen(graph: AppGraph) {
     val entries by graph.appState.log.collectAsState()
     val ringing by graph.appState.findPhoneRinging.collectAsState()
     val notificationsEnabled by graph.appState.notificationsEnabled.collectAsState()
+    val mutedPackages by graph.appState.mutedNotificationPackages.collectAsState()
+    var showAppFilterDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val ext = LocalExtendedColors.current
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
@@ -883,8 +890,20 @@ private fun SettingsScreen(graph: AppGraph) {
                 }
                 Spacer(Modifier.height(10.dp))
                 PermissionRow("Notification access", notifAccessGranted, ext)
+                Spacer(Modifier.height(10.dp))
+                FilledTonalButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { showAppFilterDialog = true },
+                ) {
+                    val label = if (mutedPackages.isEmpty()) {
+                        "Filter apps (all allowed)"
+                    } else {
+                        "Filter apps (${mutedPackages.size} muted)"
+                    }
+                    Text(label)
+                }
                 if (!notifAccessGranted) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(8.dp))
                     OutlinedButton(
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
@@ -1030,6 +1049,116 @@ private fun SettingsScreen(graph: AppGraph) {
             }
         }
     }
+
+    if (showAppFilterDialog) {
+        NotificationAppsDialog(
+            mutedPackages = mutedPackages,
+            onToggleMuted = { pkg, muted -> graph.session.setNotificationPackageMuted(pkg, muted) },
+            onDismiss = { showAppFilterDialog = false },
+        )
+    }
+}
+
+private data class InstalledAppEntry(val packageName: String, val label: String)
+
+@Composable
+private fun NotificationAppsDialog(
+    mutedPackages: Set<String>,
+    onToggleMuted: (String, Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    var query by remember { mutableStateOf("") }
+    val apps = remember(context) {
+        val pm = context.packageManager
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = pm.queryIntentActivities(launcherIntent, 0)
+        resolved
+            .mapNotNull { info ->
+                val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                if (pkg == context.packageName) return@mapNotNull null
+                val label = info.loadLabel(pm)?.toString()?.trim().takeUnless { it.isNullOrEmpty() } ?: pkg
+                InstalledAppEntry(pkg, label)
+            }
+            .distinctBy { it.packageName }
+            .sortedBy { it.label.lowercase(Locale.getDefault()) }
+    }
+    val filtered = remember(apps, query) {
+        val q = query.trim().lowercase(Locale.getDefault())
+        if (q.isEmpty()) {
+            apps
+        } else {
+            apps.filter {
+                it.label.lowercase(Locale.getDefault()).contains(q) ||
+                    it.packageName.lowercase(Locale.getDefault()).contains(q)
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Forwarded apps") },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Turn off any app to ignore its notifications on PC.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text("Search apps...") },
+                )
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(filtered, key = { it.packageName }) { app ->
+                        val allowed = app.packageName !in mutedPackages
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onToggleMuted(app.packageName, allowed) }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = app.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = app.packageName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Switch(
+                                checked = allowed,
+                                onCheckedChange = { checked -> onToggleMuted(app.packageName, !checked) },
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Done")
+            }
+        },
+    )
 }
 
 @Composable

@@ -18,8 +18,10 @@ internal fun shouldForwardNotification(
     isGroupSummary: Boolean,
     title: String?,
     text: String?,
+    mutedPackages: Set<String> = emptySet(),
 ): Boolean {
     if (packageName.isBlank() || packageName == ownPackageName) return false
+    if (packageName in mutedPackages) return false
     if (isOngoing || isGroupSummary) return false
     if (title.isNullOrBlank() && text.isNullOrBlank()) return false
     return true
@@ -48,6 +50,7 @@ class BleConnectNotificationListener : NotificationListenerService() {
         val text = if (!bigText.isNullOrBlank()) bigText else bodyText.orEmpty()
         val isGroupSummary = (notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0
 
+        val app = application as? BleConnectApp ?: return
         if (!shouldForwardNotification(
                 packageName = pkg,
                 ownPackageName = packageName,
@@ -55,13 +58,13 @@ class BleConnectNotificationListener : NotificationListenerService() {
                 isGroupSummary = isGroupSummary,
                 title = title,
                 text = text,
+                mutedPackages = app.graph.appState.mutedNotificationPackages.value,
             )
         ) {
             return
         }
 
         val appName = resolveAppName(pkg)
-        val app = application as? BleConnectApp ?: return
         app.graph.session.sendNotification(
             id = sbn.key,
             appName = appName,

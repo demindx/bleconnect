@@ -28,6 +28,14 @@
         android:name="android.hardware.bluetooth"
         android:required="true" />
 
+    <!-- Allow listing user-installed launcher apps for per-app notification mute settings on Android 11+. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:name=".BleConnectApp"
         android:allowBackup="true"

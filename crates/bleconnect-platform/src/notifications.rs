@@ -50,6 +50,122 @@ pub fn xml_escape(input: &str) -> String {
     out
 }
 
+/// Known Android package -> lowercase desktop process name candidates (without `.exe`).
+pub fn desktop_process_candidates(package: &str) -> &'static [&'static str] {
+    match package.to_ascii_lowercase().as_str() {
+        "org.telegram.messenger"
+        | "org.telegram.messenger.web"
+        | "org.thunderdog.challegram"
+        | "tw.nekomimi.nekogram"
+        | "com.radolyn.ayugram"
+        | "org.telegram.plus" => &[
+            "telegram-desktop",
+            "telegram",
+            "ayugram-desktop",
+            "ayugram",
+            "64gram-desktop",
+            "kotatogram-desktop",
+            "materialgram",
+        ],
+        "com.discord" => &["discord", "vesktop", "armcord", "webcord", "legcord", "dorion"],
+        "com.slack" => &["slack"],
+        "com.whatsapp" | "com.whatsapp.w4b" => &["whatsapp", "wasistlos", "zapzap", "whatsapp-for-linux"],
+        "org.thoughtcrime.securesms" => &["signal-desktop", "signal"],
+        "com.viber.voip" => &["viber"],
+        "com.skype.raider" => &["skype", "skypeforlinux"],
+        "com.microsoft.teams" => &["teams", "teams-for-linux", "ms-teams"],
+        "com.spotify.music" => &["spotify"],
+        "com.valvesoftware.android.steam.community" => &["steam"],
+        "com.google.android.gm" | "com.fsck.k9" | "net.thunderbird.android" => {
+            &["thunderbird", "thunderbird-bin", "betterbird", "betterbird-bin"]
+        }
+        "im.vector.app" | "io.element.android.x" => &["element-desktop", "element"],
+        "us.zoom.videomeetings" => &["zoom", "zoom.real"],
+        "com.vkontakte.android" => &["vk-messenger", "vk"],
+        "com.mattermost.rn" => &["mattermost-desktop", "mattermost"],
+        _ => &[],
+    }
+}
+
+fn normalize_process_name(name: &str) -> String {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
+}
+
+/// Checks whether any currently running desktop process corresponds to the given
+/// Android `package` or `app_name`.
+pub fn matches_running_process(package: &str, app_name: &str, running: &[String]) -> bool {
+    let normalized_running: Vec<String> = running
+        .iter()
+        .map(|p| normalize_process_name(p))
+        .filter(|p| !p.is_empty())
+        .collect();
+
+    let candidates = desktop_process_candidates(package);
+    if !candidates.is_empty() {
+        return normalized_running.iter().any(|proc_name| {
+            candidates
+                .iter()
+                .any(|cand| proc_name == cand || proc_name.starts_with(&format!("{cand}-")))
+        });
+    }
+
+    // Fallback: match single-word app_name (>= 4 chars) directly against process names.
+    let app = app_name.trim().to_ascii_lowercase();
+    if app.len() >= 4 && !app.contains(' ') {
+        return normalized_running
+            .iter()
+            .any(|proc_name| proc_name == &app || proc_name == &format!("{app}-desktop"));
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn running_process_names() -> Vec<String> {
+    let mut names = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return names;
+    };
+    for entry in entries.flatten() {
+        let fname = entry.file_name();
+        let Some(s) = fname.to_str() else { continue };
+        if !s.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        if let Ok(comm) = std::fs::read_to_string(entry.path().join("comm")) {
+            let trimmed = comm.trim();
+            if !trimmed.is_empty() {
+                names.push(trimmed.to_string());
+            }
+        }
+    }
+    names
+}
+
+#[cfg(target_os = "windows")]
+async fn running_process_names_async() -> Vec<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let Ok(out) = tokio::process::Command::new("tasklist")
+        .args(["/FO", "CSV", "/NH"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .await
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .filter_map(|line| line.split(',').next())
+        .map(|col| col.trim().trim_matches('"').to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
 pub struct DesktopNotificationAdapter {
     #[cfg(target_os = "linux")]
     active_ids: Mutex<HashMap<String, u32>>,
@@ -196,6 +312,14 @@ impl NotificationPort for DesktopNotificationAdapter {
     async fn dismiss(&self, _id: &str) -> Result<(), PortError> {
         Ok(())
     }
+
+    async fn is_app_running(&self, package: &str, app_name: &str) -> bool {
+        #[cfg(target_os = "linux")]
+        let procs = running_process_names();
+        #[cfg(target_os = "windows")]
+        let procs = running_process_names_async().await;
+        matches_running_process(package, app_name, &procs)
+    }
 }
 
 #[cfg(test)]
@@ -220,5 +344,27 @@ mod tests {
             xml_escape("Tom & Jerry <1> \"hi\" 'ok'"),
             "Tom &amp; Jerry &lt;1&gt; &quot;hi&quot; &apos;ok&apos;"
         );
+    }
+
+    #[test]
+    fn matches_known_and_fallback_running_desktop_apps() {
+        let procs = vec![
+            "Telegram.exe".to_string(),
+            "vesktop".to_string(),
+            "obsidian".to_string(),
+        ];
+        assert!(matches_running_process(
+            "org.telegram.messenger",
+            "Telegram",
+            &procs
+        ));
+        assert!(matches_running_process("com.discord", "Discord", &procs));
+        assert!(matches_running_process(
+            "md.obsidian",
+            "Obsidian",
+            &procs
+        ));
+        assert!(!matches_running_process("com.slack", "Slack", &procs));
+        assert!(!matches_running_process("com.bank.app", "My Bank", &procs));
     }
 }

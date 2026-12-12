@@ -15,6 +15,7 @@ pub const FILE_INCOMING: &str = "file_incoming";
 pub const COMMANDS_SYNC: &str = "commands_sync";
 pub const COMMAND_RUN: &str = "command_run";
 pub const COMMAND_RESULT: &str = "command_result";
+pub const BATTERY: &str = "battery";
 pub const ERROR: &str = "error";
 
 pub const FILE_OFFER: &str = "file_offer";
@@ -36,6 +37,7 @@ pub const CONTROL_TYPES: &[&str] = &[
     COMMANDS_SYNC,
     COMMAND_RUN,
     COMMAND_RESULT,
+    BATTERY,
     ERROR,
 ];
 

@@ -661,6 +661,7 @@ dependencies = [
  "clap 4.6.10",
  "eframe",
  "ksni",
+ "raw-window-handle",
  "tokio",
  "tracing",
  "tracing-subscriber",

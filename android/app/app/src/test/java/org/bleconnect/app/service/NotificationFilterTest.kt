@@ -85,5 +85,16 @@ class NotificationFilterTest {
                 text = "",
             ),
         )
+        assertFalse(
+            shouldForwardNotification(
+                packageName = "com.instagram.android",
+                ownPackageName = "org.bleconnect.app",
+                isOngoing = false,
+                isGroupSummary = false,
+                title = "Instagram",
+                text = "Someone liked your photo",
+                mutedPackages = setOf("com.instagram.android"),
+            ),
+        )
     }
 }

@@ -839,6 +839,39 @@ impl BleConnectWindow {
             m3_divider(ui, p);
             ui.add_space(8.0);
 
+            let mut skip_running = snap.settings.skip_running_app_notifications;
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(
+                        RichText::new("Skip apps already running on PC")
+                            .strong()
+                            .size(14.0),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Avoid duplicate alerts for Telegram, Discord, Slack, etc. when open on PC",
+                        )
+                        .size(12.0)
+                        .color(p.on_surface_variant),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if m3_switch(ui, p, &mut skip_running).changed() {
+                        let ctrl = Arc::clone(&self.controller);
+                        self.runtime.spawn(async move {
+                            let _ = ctrl
+                                .toggle_skip_running_app_notifications(skip_running)
+                                .await;
+                        });
+                    }
+                });
+            });
+
+            ui.add_space(8.0);
+            m3_divider(ui, p);
+            ui.add_space(8.0);
+
             let mut autostart = snap.settings.autostart;
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {

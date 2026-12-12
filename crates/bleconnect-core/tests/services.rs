@@ -554,6 +554,7 @@ async fn app_controller_forwards_and_dismisses_phone_notifications() {
     struct FakeNotificationPort {
         shown: Mutex<Vec<bleconnect_core::ports::PhoneNotification>>,
         dismissed: Mutex<Vec<String>>,
+        running_packages: Mutex<Vec<String>>,
     }
 
     #[async_trait]
@@ -569,6 +570,14 @@ async fn app_controller_forwards_and_dismisses_phone_notifications() {
         async fn dismiss(&self, id: &str) -> Result<(), PortError> {
             self.dismissed.lock().await.push(id.to_string());
             Ok(())
+        }
+
+        async fn is_app_running(&self, package: &str, _app_name: &str) -> bool {
+            self.running_packages
+                .lock()
+                .await
+                .iter()
+                .any(|p| p == package)
         }
     }
 
@@ -591,6 +600,7 @@ async fn app_controller_forwards_and_dismisses_phone_notifications() {
     );
     ctrl.initialize().await;
     assert!(ctrl.snapshot().settings.notifications_enabled);
+    assert!(ctrl.snapshot().settings.skip_running_app_notifications);
 
     let sample = bleconnect_core::ports::PhoneNotification {
         id: "0|org.telegram.messenger|1|null|10200".into(),
@@ -602,6 +612,22 @@ async fn app_controller_forwards_and_dismisses_phone_notifications() {
     ctrl.handle_phone_notification(sample.clone()).await;
     assert_eq!(notif_port.shown.lock().await.len(), 1);
 
+    // When Telegram is running on PC and skip_running_app_notifications is true, suppress it.
+    notif_port
+        .running_packages
+        .lock()
+        .await
+        .push("org.telegram.messenger".into());
+    ctrl.handle_phone_notification(sample.clone()).await;
+    assert_eq!(notif_port.shown.lock().await.len(), 1);
+
+    // Disabling skip_running_app_notifications allows it through again.
+    ctrl.toggle_skip_running_app_notifications(false)
+        .await
+        .unwrap();
+    ctrl.handle_phone_notification(sample.clone()).await;
+    assert_eq!(notif_port.shown.lock().await.len(), 2);
+
     ctrl.handle_phone_notification_removed(&sample.id).await;
     assert_eq!(
         notif_port.dismissed.lock().await.as_slice(),
@@ -612,5 +638,5 @@ async fn app_controller_forwards_and_dismisses_phone_notifications() {
     ctrl.toggle_notifications(false).await.unwrap();
     assert!(!ctrl.snapshot().settings.notifications_enabled);
     ctrl.handle_phone_notification(sample).await;
-    assert_eq!(notif_port.shown.lock().await.len(), 1);
+    assert_eq!(notif_port.shown.lock().await.len(), 2);
 }

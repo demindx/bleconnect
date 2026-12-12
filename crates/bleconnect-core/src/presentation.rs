@@ -252,11 +252,30 @@ impl AppController {
         Ok(())
     }
 
+    pub async fn toggle_skip_running_app_notifications(
+        &self,
+        enabled: bool,
+    ) -> Result<(), PortError> {
+        let mut settings = self.snapshot().settings;
+        settings.skip_running_app_notifications = enabled;
+        self.settings_store.save(&settings).await?;
+        self.update(|s| s.settings = settings);
+        Ok(())
+    }
+
     pub async fn handle_phone_notification(&self, notification: PhoneNotification) {
-        if !self.snapshot().settings.notifications_enabled {
+        let settings = self.snapshot().settings;
+        if !settings.notifications_enabled {
             return;
         }
         if let Some(ref port) = self.notification_port {
+            if settings.skip_running_app_notifications
+                && port
+                    .is_app_running(&notification.package, &notification.app_name)
+                    .await
+            {
+                return;
+            }
             let _ = port.show(&notification).await;
         }
     }

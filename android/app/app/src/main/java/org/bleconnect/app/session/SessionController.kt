@@ -60,6 +60,7 @@ private const val PREFS_NAME = "bleconnect_prefs"
 private const val KEY_SELECTED_PEER = "selected_peer"
 private const val KEY_REMOTE_COMMANDS = "remote_commands"
 private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
+private const val KEY_MUTED_NOTIFICATION_PACKAGES = "muted_notification_packages"
 private const val CHUNK_SIZE = 64 * 1024
 private const val MAX_FILE_SIZE = 1024L * 1024L * 1024L
 
@@ -123,6 +124,9 @@ class SessionController(
         appState.setSelectedPeer(prefs.getString(KEY_SELECTED_PEER, null))
         appState.setRemoteCommands(loadCachedCommands())
         appState.setNotificationsEnabled(prefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true))
+        appState.setMutedNotificationPackages(
+            prefs.getStringSet(KEY_MUTED_NOTIFICATION_PACKAGES, emptySet())?.toSet() ?: emptySet(),
+        )
         refreshBondedPeers()
     }
 
@@ -305,6 +309,14 @@ class SessionController(
         appState.setNotificationsEnabled(enabled)
     }
 
+    fun setNotificationPackageMuted(pkg: String, muted: Boolean) {
+        val current = appState.mutedNotificationPackages.value.toMutableSet()
+        if (muted) current.add(pkg) else current.remove(pkg)
+        val frozen = current.toSet()
+        prefs.edit().putStringSet(KEY_MUTED_NOTIFICATION_PACKAGES, frozen).apply()
+        appState.setMutedNotificationPackages(frozen)
+    }
+
     fun sendNotification(
         id: String,
         appName: String,
@@ -313,6 +325,7 @@ class SessionController(
         text: String,
     ) {
         if (!appState.notificationsEnabled.value) return
+        if (pkg in appState.mutedNotificationPackages.value) return
         val link = activeLink ?: return
         if (appState.connection.value != ConnectionStatus.CONNECTED) return
         scope.launch {

@@ -24,11 +24,12 @@ use crate::messages::{
     clipboard_packet, coerce_incoming_error_code, control_packet, file_packet, pong_body,
     BATTERY, CLIPBOARD, COMMANDS_SYNC, COMMAND_RESULT, COMMAND_RUN, ERROR, FILE_ACCEPT,
     FILE_CANCEL, FILE_CHUNK, FILE_COMPLETE, FILE_OFFER, FILE_REJECT, FILE_RESULT, FIND_PHONE,
-    FIND_PHONE_STOP, HELLO, HELLO_ACK, PING, PONG,
+    FIND_PHONE_STOP, HELLO, HELLO_ACK, NOTIFICATION, NOTIFICATION_REMOVED, PING, PONG,
 };
 use crate::ports::{
     BatteryInfo, CommandExecutionResult, FileSink, FileSinkFactory, FileSource, PacketLink,
-    PortError, RemoteCommandSummary, TransferDirection, TransferPhase, TransferProgress,
+    PhoneNotification, PortError, RemoteCommandSummary, TransferDirection, TransferPhase,
+    TransferProgress,
 };
 use crate::protocol::Packet;
 
@@ -47,6 +48,10 @@ pub enum SessionEvent {
         command_id: String,
     },
     BatteryUpdated(BatteryInfo),
+    NotificationReceived(PhoneNotification),
+    NotificationRemoved {
+        id: String,
+    },
     TransferProgress(TransferProgress),
     FileReceived {
         name: String,
@@ -242,6 +247,61 @@ impl Session {
                     let _ = self
                         .events_tx
                         .send(SessionEvent::BatteryUpdated(BatteryInfo { level, charging }));
+                }
+            }
+            NOTIFICATION => {
+                let id = packet
+                    .body
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let app_name = packet
+                    .body
+                    .get("app_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Phone")
+                    .to_string();
+                let package = packet
+                    .body
+                    .get("package")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let title = packet
+                    .body
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let text = packet
+                    .body
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                if !id.is_empty() && (!title.is_empty() || !text.is_empty()) {
+                    let _ = self
+                        .events_tx
+                        .send(SessionEvent::NotificationReceived(PhoneNotification {
+                            id,
+                            app_name,
+                            package,
+                            title,
+                            text,
+                        }));
+                }
+            }
+            NOTIFICATION_REMOVED => {
+                if let Some(id) = packet
+                    .body
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    let _ = self
+                        .events_tx
+                        .send(SessionEvent::NotificationRemoved { id: id.to_string() });
                 }
             }
             FILE_OFFER => self.handle_file_offer(packet).await?,

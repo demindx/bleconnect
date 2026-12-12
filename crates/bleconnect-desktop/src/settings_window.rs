@@ -814,6 +814,31 @@ impl BleConnectWindow {
             m3_divider(ui, p);
             ui.add_space(8.0);
 
+            let mut notif_enabled = snap.settings.notifications_enabled;
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new("Phone notifications").strong().size(14.0));
+                    ui.label(
+                        RichText::new("Show forwarded Android notifications on this PC")
+                            .size(12.0)
+                            .color(p.on_surface_variant),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if m3_switch(ui, p, &mut notif_enabled).changed() {
+                        let ctrl = Arc::clone(&self.controller);
+                        self.runtime.spawn(async move {
+                            let _ = ctrl.toggle_notifications(notif_enabled).await;
+                        });
+                    }
+                });
+            });
+
+            ui.add_space(8.0);
+            m3_divider(ui, p);
+            ui.add_space(8.0);
+
             let mut autostart = snap.settings.autostart;
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {

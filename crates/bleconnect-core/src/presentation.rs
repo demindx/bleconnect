@@ -14,9 +14,9 @@ use tokio::sync::{watch, Mutex};
 use crate::clipboard_service::ClipboardService;
 use crate::ports::{
     AndroidSetupPort, AppSettings, AutostartPort, BatteryInfo, BluetoothDevice,
-    CommandExecutionResult, CommandExecutorPort, ConnectionState, FileSource, PairingPort,
-    PeerInfo, PortError, RemoteCommand, RemoteCommandSummary, SettingsStore, TransferPhase,
-    TransferProgress, TrustedDeviceStore,
+    CommandExecutionResult, CommandExecutorPort, ConnectionState, FileSource, NotificationPort,
+    PairingPort, PeerInfo, PhoneNotification, PortError, RemoteCommand, RemoteCommandSummary,
+    SettingsStore, TransferPhase, TransferProgress, TrustedDeviceStore,
 };
 use crate::session::Session;
 
@@ -68,6 +68,7 @@ pub struct AppController {
     pairing: Option<Arc<dyn PairingPort>>,
     android_setup: Option<Arc<dyn AndroidSetupPort>>,
     command_executor: Option<Arc<dyn CommandExecutorPort>>,
+    notification_port: Option<Arc<dyn NotificationPort>>,
     default_commands: Vec<RemoteCommand>,
 }
 
@@ -114,6 +115,7 @@ impl AppController {
             pairing,
             android_setup,
             None,
+            None,
             Vec::new(),
         )
     }
@@ -127,6 +129,7 @@ impl AppController {
         pairing: Option<Arc<dyn PairingPort>>,
         android_setup: Option<Arc<dyn AndroidSetupPort>>,
         command_executor: Option<Arc<dyn CommandExecutorPort>>,
+        notification_port: Option<Arc<dyn NotificationPort>>,
         default_commands: Vec<RemoteCommand>,
     ) -> Arc<Self> {
         let (state_tx, state_rx) = watch::channel(AppSnapshot::default());
@@ -141,6 +144,7 @@ impl AppController {
             pairing,
             android_setup,
             command_executor,
+            notification_port,
             default_commands,
         })
     }
@@ -238,6 +242,29 @@ impl AppController {
         self.settings_store.save(&settings).await?;
         self.update(|s| s.settings = settings);
         Ok(())
+    }
+
+    pub async fn toggle_notifications(&self, enabled: bool) -> Result<(), PortError> {
+        let mut settings = self.snapshot().settings;
+        settings.notifications_enabled = enabled;
+        self.settings_store.save(&settings).await?;
+        self.update(|s| s.settings = settings);
+        Ok(())
+    }
+
+    pub async fn handle_phone_notification(&self, notification: PhoneNotification) {
+        if !self.snapshot().settings.notifications_enabled {
+            return;
+        }
+        if let Some(ref port) = self.notification_port {
+            let _ = port.show(&notification).await;
+        }
+    }
+
+    pub async fn handle_phone_notification_removed(&self, id: &str) {
+        if let Some(ref port) = self.notification_port {
+            let _ = port.dismiss(id).await;
+        }
     }
 
     pub async fn set_download_dir(&self, path: String) -> Result<(), PortError> {

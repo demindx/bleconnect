@@ -220,6 +220,7 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
         Some(bleconnect_platform::pairing()),
         Some(bleconnect_platform::android_setup()),
         Some(bleconnect_platform::command_executor()),
+        Some(bleconnect_platform::notifications()),
         bleconnect_platform::default_commands(),
     );
     rt.block_on(controller.initialize());
@@ -330,6 +331,18 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
                                     }
                                     SessionEvent::BatteryUpdated(battery) => {
                                         ctrl_inner.set_peer_battery(Some(battery));
+                                    }
+                                    SessionEvent::NotificationReceived(notification) => {
+                                        let ctrl_notif = Arc::clone(&ctrl_inner);
+                                        tokio::spawn(async move {
+                                            ctrl_notif.handle_phone_notification(notification).await;
+                                        });
+                                    }
+                                    SessionEvent::NotificationRemoved { id } => {
+                                        let ctrl_notif = Arc::clone(&ctrl_inner);
+                                        tokio::spawn(async move {
+                                            ctrl_notif.handle_phone_notification_removed(&id).await;
+                                        });
                                     }
                                     SessionEvent::TransferProgress(p) => {
                                         ctrl_inner.record_transfer_progress(p);

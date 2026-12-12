@@ -78,8 +78,10 @@ import java.util.Locale
 import org.bleconnect.app.AppGraph
 import org.bleconnect.app.data.SafFiles
 import org.bleconnect.app.service.BackgroundClipboardWatcher
+import org.bleconnect.app.service.BleConnectControlsService
 import org.bleconnect.app.service.BleConnectNotificationListener
 import org.bleconnect.app.service.BleConnectService
+import org.bleconnect.app.service.CommandTileHelper
 import org.bleconnect.app.state.ConnectionStatus
 import org.bleconnect.app.transfer.ClipboardSendOutcome
 import org.bleconnect.app.transfer.TransferDirection
@@ -437,6 +439,7 @@ private fun CommandsScreen(graph: AppGraph) {
     val lastResult by graph.appState.lastCommandResult.collectAsState()
     val ext = LocalExtendedColors.current
     val connected = connection == ConnectionStatus.CONNECTED
+    val context = LocalContext.current
 
     Column(
         modifier = Modifier
@@ -530,6 +533,25 @@ private fun CommandsScreen(graph: AppGraph) {
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && idx < CommandTileHelper.MAX_SLOTS) {
+                            OutlinedButton(
+                                onClick = {
+                                    CommandTileHelper.requestAddTile(context, idx, cmd)
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Text("+ Tile")
+                            }
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            OutlinedButton(
+                                onClick = {
+                                    BleConnectControlsService.requestAddCommand(context, cmd)
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            ) {
+                                Text("Pin")
+                            }
+                        }
                         FilledTonalButton(
                             enabled = connected,
                             onClick = { graph.session.runRemoteCommand(cmd.id) },

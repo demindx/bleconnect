@@ -523,4 +523,26 @@ async fn app_controller_enforces_command_allowlist_and_seeds_defaults() {
     let added_id = ctrl.snapshot().settings.commands[1].id.clone();
     ctrl.remove_command(&added_id).await.unwrap();
     assert_eq!(ctrl.snapshot().settings.commands.len(), 1);
+
+    // Battery state updates and clears on disconnect.
+    ctrl.set_connection_state(
+        ConnectionState::Connected,
+        Some(PeerInfo {
+            address: "AA:BB:CC:DD:EE:FF".into(),
+            name: "Phone".into(),
+        }),
+    );
+    ctrl.set_peer_battery(Some(bleconnect_core::ports::BatteryInfo {
+        level: 78,
+        charging: true,
+    }));
+    assert_eq!(
+        ctrl.snapshot().peer_battery,
+        Some(bleconnect_core::ports::BatteryInfo {
+            level: 78,
+            charging: true,
+        })
+    );
+    ctrl.set_connection_state(ConnectionState::Listening, None);
+    assert_eq!(ctrl.snapshot().peer_battery, None);
 }

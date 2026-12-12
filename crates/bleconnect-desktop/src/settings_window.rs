@@ -176,11 +176,14 @@ impl BleConnectWindow {
                     ui.set_min_width(ui.available_width());
                     m3_status_pill(ui, bg, dot, fg, snap.connection_state.label());
                     ui.add_space(6.0);
-                    let peer_line = snap
-                        .peer
-                        .as_ref()
-                        .map(|peer| peer.name.as_str())
-                        .unwrap_or("No phone connected");
+                    let peer_line = match (&snap.peer, snap.peer_battery) {
+                        (Some(peer), Some(b)) if b.charging => {
+                            format!("{} · {}% ⚡", peer.name, b.level)
+                        }
+                        (Some(peer), Some(b)) => format!("{} · {}%", peer.name, b.level),
+                        (Some(peer), None) => peer.name.clone(),
+                        (None, _) => "No phone connected".to_string(),
+                    };
                     ui.label(
                         RichText::new(peer_line)
                             .size(12.0)
@@ -276,6 +279,21 @@ impl BleConnectWindow {
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     m3_status_pill(ui, pill_bg, pill_dot, pill_fg, snap.connection_state.label());
+                    if let Some(b) = snap.peer_battery {
+                        let (b_bg, b_dot, b_fg) = if !b.charging && b.level <= 15 {
+                            (p.error_container, p.error, p.on_error_container)
+                        } else if b.charging {
+                            (p.success_container, p.success, p.on_success_container)
+                        } else {
+                            (p.secondary_container, p.primary, p.on_secondary_container)
+                        };
+                        let label = if b.charging {
+                            format!("{}% ⚡", b.level)
+                        } else {
+                            format!("{}%", b.level)
+                        };
+                        m3_status_pill(ui, b_bg, b_dot, b_fg, &label);
+                    }
                 });
             });
 

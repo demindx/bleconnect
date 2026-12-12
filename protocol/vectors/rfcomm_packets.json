@@ -476,6 +476,34 @@
           "id": null
         }
       }
+    },
+    {
+      "name": "rfcomm_roundtrip_battery",
+      "description": "Phone-to-PC battery telemetry packet round-trips losslessly.",
+      "kind": "rfcomm_roundtrip",
+      "inputs": {
+        "packet": {
+          "type": "battery",
+          "body": {
+            "level": 85,
+            "charging": true
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      },
+      "expected": {
+        "frame": "hex:000000427b2276657273696f6e223a322c2274797065223a2262617474657279222c22626f6479223a7b226c6576656c223a38352c226368617267696e67223a747275657d7d00000000",
+        "packet": {
+          "type": "battery",
+          "body": {
+            "level": 85,
+            "charging": true
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      }
     }
   ]
 }

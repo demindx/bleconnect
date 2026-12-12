@@ -328,6 +328,9 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
                                             ctrl_cmd.run_command_by_id(&command_id, true).await;
                                         });
                                     }
+                                    SessionEvent::BatteryUpdated(battery) => {
+                                        ctrl_inner.set_peer_battery(Some(battery));
+                                    }
                                     SessionEvent::TransferProgress(p) => {
                                         ctrl_inner.record_transfer_progress(p);
                                     }

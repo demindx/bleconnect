@@ -42,9 +42,14 @@ mod linux_impl {
         }
 
         fn status_line(&self, snap: &AppSnapshot) -> String {
-            match &snap.peer {
+            let base = match &snap.peer {
                 Some(peer) => format!("{} — {}", snap.connection_state.label(), peer.name),
                 None => snap.connection_state.label().to_string(),
+            };
+            match snap.peer_battery {
+                Some(b) if b.charging => format!("{base} · {}% ⚡", b.level),
+                Some(b) => format!("{base} · {}%", b.level),
+                None => base,
             }
         }
     }
@@ -59,9 +64,9 @@ mod linux_impl {
         }
 
         fn icon_pixmap(&self) -> Vec<Icon> {
-            let connected =
-                self.controller.snapshot().connection_state == ConnectionState::Connected;
-            vec![render_tray_icon(24, connected)]
+            let snap = self.controller.snapshot();
+            let connected = snap.connection_state == ConnectionState::Connected;
+            vec![render_tray_icon(24, connected, snap.peer_battery)]
         }
 
         fn category(&self) -> ksni::Category {
@@ -149,12 +154,20 @@ mod linux_impl {
     }
 
     /// Render a 24x24 ARGB32 Material-3-styled circular badge icon for StatusNotifierItem.
-    fn render_tray_icon(size: i32, connected: bool) -> Icon {
+    fn render_tray_icon(
+        size: i32,
+        connected: bool,
+        battery: Option<bleconnect_core::ports::BatteryInfo>,
+    ) -> Icon {
         let mut data = vec![0u8; (size * size * 4) as usize];
-        let (bg_r, bg_g, bg_b) = if connected {
-            (52u8, 168u8, 83u8)
+        let (bg_r, bg_g, bg_b) = if !connected {
+            (100u8, 149u8, 237u8) // Material cobalt blue when waiting
         } else {
-            (100u8, 149u8, 237u8)
+            match battery {
+                Some(b) if !b.charging && b.level <= 10 => (217u8, 48u8, 37u8), // Red (critical)
+                Some(b) if !b.charging && b.level < 20 => (242u8, 153u8, 0u8),  // Amber (low)
+                _ => (52u8, 168u8, 83u8),                                       // Material green
+            }
         };
         let cx = (size as f32 - 1.0) / 2.0;
         let cy = (size as f32 - 1.0) / 2.0;

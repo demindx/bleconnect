@@ -13,10 +13,10 @@ use tokio::sync::{watch, Mutex};
 
 use crate::clipboard_service::ClipboardService;
 use crate::ports::{
-    AndroidSetupPort, AppSettings, AutostartPort, BluetoothDevice, CommandExecutionResult,
-    CommandExecutorPort, ConnectionState, FileSource, PairingPort, PeerInfo, PortError,
-    RemoteCommand, RemoteCommandSummary, SettingsStore, TransferPhase, TransferProgress,
-    TrustedDeviceStore,
+    AndroidSetupPort, AppSettings, AutostartPort, BatteryInfo, BluetoothDevice,
+    CommandExecutionResult, CommandExecutorPort, ConnectionState, FileSource, PairingPort,
+    PeerInfo, PortError, RemoteCommand, RemoteCommandSummary, SettingsStore, TransferPhase,
+    TransferProgress, TrustedDeviceStore,
 };
 use crate::session::Session;
 
@@ -24,6 +24,7 @@ use crate::session::Session;
 pub struct AppSnapshot {
     pub connection_state: ConnectionState,
     pub peer: Option<PeerInfo>,
+    pub peer_battery: Option<BatteryInfo>,
     pub settings: AppSettings,
     pub trusted_devices: Vec<PeerInfo>,
     pub discovered_devices: Vec<BluetoothDevice>,
@@ -41,6 +42,7 @@ impl Default for AppSnapshot {
         Self {
             connection_state: ConnectionState::Stopped,
             peer: None,
+            peer_battery: None,
             settings: AppSettings::default(),
             trusted_devices: Vec::new(),
             discovered_devices: Vec::new(),
@@ -178,6 +180,15 @@ impl AppController {
 
     pub async fn detach_session(&self) {
         *self.session.lock().await = None;
+        self.update(|s| {
+            s.peer_battery = None;
+        });
+    }
+
+    pub fn set_peer_battery(&self, battery: Option<BatteryInfo>) {
+        self.update(|s| {
+            s.peer_battery = battery;
+        });
     }
 
     pub fn set_connection_state(&self, state: ConnectionState, peer: Option<PeerInfo>) {
@@ -186,6 +197,8 @@ impl AppController {
             s.peer = peer;
             if state == ConnectionState::Connected {
                 s.last_error = None;
+            } else {
+                s.peer_battery = None;
             }
         });
     }

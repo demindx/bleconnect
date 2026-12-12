@@ -27,6 +27,12 @@ pub struct PeerInfo {
     pub name: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatteryInfo {
+    pub level: u8,
+    pub charging: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BluetoothDevice {
     pub address: String,

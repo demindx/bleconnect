@@ -71,7 +71,7 @@ pub fn spawn_windows_tray(
             let _ = menu.append(&PredefinedMenuItem::separator());
             let _ = menu.append(&item_quit);
 
-            let _tray = match TrayIconBuilder::new()
+            let tray = match TrayIconBuilder::new()
                 .with_menu(Box::new(menu))
                 .with_tooltip("BLEConnect (RFCOMM v2)")
                 .with_icon(render_rgba_icon(24))
@@ -85,7 +85,23 @@ pub fn spawn_windows_tray(
             };
 
             let menu_rx = MenuEvent::receiver();
+            let mut last_tooltip = String::new();
             while !*stop_rx.borrow() {
+                let snap = controller.snapshot();
+                let tip = match (&snap.peer, snap.peer_battery) {
+                    (Some(peer), Some(b)) if b.charging => {
+                        format!("BLEConnect ({} · {}% ⚡)", peer.name, b.level)
+                    }
+                    (Some(peer), Some(b)) => {
+                        format!("BLEConnect ({} · {}%)", peer.name, b.level)
+                    }
+                    (Some(peer), None) => format!("BLEConnect ({})", peer.name),
+                    (None, _) => format!("BLEConnect ({})", snap.connection_state.label()),
+                };
+                if tip != last_tooltip {
+                    let _ = tray.set_tooltip(Some(&tip));
+                    last_tooltip = tip;
+                }
                 unsafe {
                     let mut msg: MSG = std::mem::zeroed();
                     while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {

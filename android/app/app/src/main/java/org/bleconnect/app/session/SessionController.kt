@@ -21,6 +21,7 @@ import org.bleconnect.app.data.ClipboardAdapter
 import org.bleconnect.app.data.ContentUriFileSource
 import org.bleconnect.app.data.FindPhonePlayer
 import org.bleconnect.app.data.MediaStoreFileStore
+import org.bleconnect.app.protocol.BATTERY
 import org.bleconnect.app.protocol.CLIPBOARD
 import org.bleconnect.app.protocol.COMMANDS_SYNC
 import org.bleconnect.app.protocol.COMMAND_RESULT
@@ -91,6 +92,12 @@ class SessionController(
     @Volatile
     private var lastRemoteWriteMs: Long = 0L
 
+    @Volatile
+    private var lastBatteryLevel: Int = -1
+
+    @Volatile
+    private var lastBatteryCharging: Boolean = false
+
     fun wasRecentlyWrittenFromPc(windowMs: Long = 1_500L): Boolean =
         (System.currentTimeMillis() - lastRemoteWriteMs) < windowMs
 
@@ -140,6 +147,33 @@ class SessionController(
             arr.add(obj)
         }
         prefs.edit().putString(KEY_REMOTE_COMMANDS, arr.toString()).apply()
+    }
+
+    fun updateBattery(level: Int, charging: Boolean) {
+        val clamped = level.coerceIn(0, 100)
+        val changed = clamped != lastBatteryLevel || charging != lastBatteryCharging
+        lastBatteryLevel = clamped
+        lastBatteryCharging = charging
+        if (changed) {
+            sendBatteryIfKnown()
+        }
+    }
+
+    private fun sendBatteryIfKnown() {
+        val level = lastBatteryLevel
+        if (level < 0) return
+        val charging = lastBatteryCharging
+        val link = activeLink ?: return
+        if (appState.connection.value != ConnectionStatus.CONNECTED) return
+        scope.launch {
+            runCatching {
+                val body = JsonObject().apply {
+                    addProperty("level", level)
+                    addProperty("charging", charging)
+                }
+                link.send(Packet(BATTERY, body))
+            }
+        }
     }
 
     fun runRemoteCommand(commandId: String): Boolean {
@@ -571,6 +605,7 @@ class SessionController(
 
                 override fun sessionReady() {
                     appState.setSessionReady(true)
+                    sendBatteryIfKnown()
                 }
 
                 override fun peerError(code: String) {

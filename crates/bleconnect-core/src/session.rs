@@ -22,13 +22,13 @@ use crate::file_names::sanitize_file_name;
 use crate::file_transfer_service::{CHUNK_SIZE, MAX_FILE_SIZE};
 use crate::messages::{
     clipboard_packet, coerce_incoming_error_code, control_packet, file_packet, pong_body,
-    CLIPBOARD, COMMANDS_SYNC, COMMAND_RESULT, COMMAND_RUN, ERROR, FILE_ACCEPT, FILE_CANCEL,
-    FILE_CHUNK, FILE_COMPLETE, FILE_OFFER, FILE_REJECT, FILE_RESULT, FIND_PHONE, FIND_PHONE_STOP,
-    HELLO, HELLO_ACK, PING, PONG,
+    BATTERY, CLIPBOARD, COMMANDS_SYNC, COMMAND_RESULT, COMMAND_RUN, ERROR, FILE_ACCEPT,
+    FILE_CANCEL, FILE_CHUNK, FILE_COMPLETE, FILE_OFFER, FILE_REJECT, FILE_RESULT, FIND_PHONE,
+    FIND_PHONE_STOP, HELLO, HELLO_ACK, PING, PONG,
 };
 use crate::ports::{
-    CommandExecutionResult, FileSink, FileSinkFactory, FileSource, PacketLink, PortError,
-    RemoteCommandSummary, TransferDirection, TransferPhase, TransferProgress,
+    BatteryInfo, CommandExecutionResult, FileSink, FileSinkFactory, FileSource, PacketLink,
+    PortError, RemoteCommandSummary, TransferDirection, TransferPhase, TransferProgress,
 };
 use crate::protocol::Packet;
 
@@ -46,6 +46,7 @@ pub enum SessionEvent {
     CommandRunRequested {
         command_id: String,
     },
+    BatteryUpdated(BatteryInfo),
     TransferProgress(TransferProgress),
     FileReceived {
         name: String,
@@ -228,6 +229,19 @@ impl Session {
                     let _ = self.events_tx.send(SessionEvent::CommandRunRequested {
                         command_id: cmd_id.to_string(),
                     });
+                }
+            }
+            BATTERY => {
+                if let Some(level) = packet.body.get("level").and_then(Value::as_u64) {
+                    let level = level.min(100) as u8;
+                    let charging = packet
+                        .body
+                        .get("charging")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let _ = self
+                        .events_tx
+                        .send(SessionEvent::BatteryUpdated(BatteryInfo { level, charging }));
                 }
             }
             FILE_OFFER => self.handle_file_offer(packet).await?,

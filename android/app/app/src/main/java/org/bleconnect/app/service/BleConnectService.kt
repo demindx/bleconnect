@@ -6,9 +6,12 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -47,6 +50,7 @@ class BleConnectService : android.app.Service() {
     private var connectJob: Job? = null
     private var notificationJob: Job? = null
     private var clipboardWatcher: BackgroundClipboardWatcher? = null
+    private var batteryReceiver: BroadcastReceiver? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -68,6 +72,25 @@ class BleConnectService : android.app.Service() {
 
         graph.appState.setServiceRunning(true)
         clipboardWatcher = BackgroundClipboardWatcher(this, graph, serviceScope).also { it.start() }
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != Intent.ACTION_BATTERY_CHANGED) return
+                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                if (level < 0 || scale <= 0) return
+                val pct = ((level * 100) / scale).coerceIn(0, 100)
+                val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                    status == BatteryManager.BATTERY_STATUS_FULL
+                graph.session.updateBattery(pct, charging)
+            }
+        }
+        batteryReceiver = receiver
+        val sticky = registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        if (sticky != null) {
+            receiver.onReceive(this, sticky)
+        }
 
         notificationJob = serviceScope.launch(Dispatchers.Main.immediate) {
             combine(
@@ -138,6 +161,8 @@ class BleConnectService : android.app.Service() {
 
     override fun onDestroy() {
         val graph = (application as BleConnectApp).graph
+        batteryReceiver?.let { runCatching { unregisterReceiver(it) } }
+        batteryReceiver = null
         clipboardWatcher?.stop()
         clipboardWatcher = null
         connectJob?.cancel()

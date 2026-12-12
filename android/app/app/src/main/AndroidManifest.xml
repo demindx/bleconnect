@@ -86,5 +86,66 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+
+        <service
+            android:name=".service.CommandTile1Service"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_notify"
+            android:label="PC Command 1"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".service.CommandTile2Service"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_notify"
+            android:label="PC Command 2"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".service.CommandTile3Service"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_notify"
+            android:label="PC Command 3"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".service.CommandTile4Service"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_notify"
+            android:label="PC Command 4"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".service.CommandTile5Service"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_notify"
+            android:label="PC Command 5"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".service.CommandTile6Service"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_notify"
+            android:label="PC Command 6"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

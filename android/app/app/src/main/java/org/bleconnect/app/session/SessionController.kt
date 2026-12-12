@@ -41,6 +41,7 @@ import org.bleconnect.app.protocol.jsonInteger
 import org.bleconnect.app.protocol.jsonString
 import org.bleconnect.app.rfcomm.RfcommLink
 import org.bleconnect.app.rfcomm.TransferController
+import org.bleconnect.app.service.CommandTileHelper
 import org.bleconnect.app.state.AppState
 import org.bleconnect.app.state.BondedPeer
 import org.bleconnect.app.state.CommandFeedback
@@ -259,6 +260,7 @@ class SessionController(
             appState.setSessionReady(false)
             appState.setPeer(null, null)
             appState.setConnection(ConnectionStatus.OFFLINE)
+            CommandTileHelper.refreshAllTiles(appContext)
         }
     }
 
@@ -507,6 +509,7 @@ class SessionController(
         }
         appState.setRemoteCommands(list)
         saveCachedCommands(list)
+        CommandTileHelper.refreshAllTiles(appContext)
         appState.log(TAG, "synced ${list.size} PC commands")
     }
 

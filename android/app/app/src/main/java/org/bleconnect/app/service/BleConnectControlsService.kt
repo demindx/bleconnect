@@ -1,6 +1,8 @@
 package org.bleconnect.app.service
 
 import android.app.PendingIntent
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.service.controls.Control
@@ -10,7 +12,16 @@ import android.service.controls.actions.ControlAction
 import android.service.controls.templates.StatelessTemplate
 import androidx.annotation.RequiresApi
 import java.util.concurrent.Flow
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.function.Consumer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
 import org.bleconnect.app.BleConnectApp
 import org.bleconnect.app.MainActivity
 import org.bleconnect.app.state.ConnectionStatus
@@ -21,55 +32,92 @@ import org.bleconnect.app.state.RemoteCommand
  * Where: service/BleConnectControlsService.kt
  * Why: Exposes each allowlisted PC shell command synced over RFCOMM as a native
  *      Android SmartHome / Device Control quick tile in the notification shade.
+ *      Respects Reactive Streams `request(n)` backpressure and keeps stateful
+ *      subscriptions live so Samsung SmartThings / Android Device Controls
+ *      reliably discovers newly added commands.
  * Rejected alternative: custom QuickSettings TileService (limited to one fixed
  *      tile per declared service, cannot dynamically list user-defined PC commands).
  */
 @RequiresApi(Build.VERSION_CODES.R)
 class BleConnectControlsService : ControlsProviderService() {
 
-    private fun appPendingIntent(): PendingIntent = PendingIntent.getActivity(
-        this,
-        0,
-        Intent(this, MainActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        },
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    override fun onDestroy() {
+        serviceScope.cancel()
+        super.onDestroy()
+    }
 
     private fun currentCommands(): List<RemoteCommand> =
         (application as BleConnectApp).graph.appState.remoteCommands.value
 
     override fun createPublisherForAllAvailable(): Flow.Publisher<Control> {
-        val pi = appPendingIntent()
-        val controls = currentCommands().map { cmd ->
-            Control.StatelessBuilder(cmd.id, pi)
-                .setTitle(cmd.name)
-                .setSubtitle("BLEConnect PC")
-                .setDeviceType(DeviceTypes.TYPE_ROUTINE)
-                .build()
-        }
-        return SimplePublisher(controls)
+        val controls = currentCommands().map { cmd -> buildStatelessControl(this, cmd) }
+        return PagedPublisher(controls)
     }
 
     override fun createPublisherFor(controlIds: MutableList<String>): Flow.Publisher<Control> {
         val graph = (application as BleConnectApp).graph
-        val connected = graph.appState.connection.value == ConnectionStatus.CONNECTED
-        val peerName = graph.appState.peerName.value ?: "BLEConnect PC"
-        val pi = appPendingIntent()
-        val byId = currentCommands().associateBy { it.id }
+        val requestedIds = controlIds.toList()
 
-        val controls = controlIds.mapNotNull { id ->
-            val cmd = byId[id] ?: return@mapNotNull null
-            Control.StatefulBuilder(cmd.id, pi)
-                .setTitle(cmd.name)
-                .setSubtitle(peerName)
-                .setDeviceType(DeviceTypes.TYPE_ROUTINE)
-                .setStatus(if (connected) Control.STATUS_OK else Control.STATUS_DISABLED)
-                .setStatusText(if (connected) "Ready" else "PC offline")
-                .setControlTemplate(StatelessTemplate(cmd.id))
-                .build()
+        return Flow.Publisher { subscriber ->
+            var job: Job? = null
+            val cancelled = AtomicBoolean(false)
+            val started = AtomicBoolean(false)
+
+            subscriber.onSubscribe(object : Flow.Subscription {
+                override fun request(n: Long) {
+                    if (cancelled.get() || n <= 0) return
+                    if (!started.compareAndSet(false, true)) return
+                    job = serviceScope.launch {
+                        combine(
+                            graph.appState.connection,
+                            graph.appState.peerName,
+                            graph.appState.remoteCommands,
+                        ) { connection, peerName, commands ->
+                            Triple(connection, peerName, commands)
+                        }.collect { (connection, peerName, commands) ->
+                            if (cancelled.get()) return@collect
+                            val connected = connection == ConnectionStatus.CONNECTED
+                            val subtitle = peerName ?: "BLEConnect PC"
+                            val byId = commands.associateBy { it.id }
+                            for (id in requestedIds) {
+                                if (cancelled.get()) break
+                                val cmd = byId[id]
+                                val control = if (cmd != null) {
+                                    Control.StatefulBuilder(cmd.id, appPendingIntent(this@BleConnectControlsService, cmd.id))
+                                        .setTitle(cmd.name)
+                                        .setSubtitle(subtitle)
+                                        .setStructure("BLEConnect")
+                                        .setDeviceType(DeviceTypes.TYPE_ROUTINE)
+                                        .setStatus(if (connected) Control.STATUS_OK else Control.STATUS_DISABLED)
+                                        .setStatusText(if (connected) "Ready" else "PC offline")
+                                        .setControlTemplate(StatelessTemplate(cmd.id))
+                                        .build()
+                                } else {
+                                    Control.StatefulBuilder(id, appPendingIntent(this@BleConnectControlsService, id))
+                                        .setTitle("Removed command")
+                                        .setSubtitle("BLEConnect PC")
+                                        .setStructure("BLEConnect")
+                                        .setDeviceType(DeviceTypes.TYPE_ROUTINE)
+                                        .setStatus(Control.STATUS_NOT_FOUND)
+                                        .setStatusText("Removed")
+                                        .setControlTemplate(StatelessTemplate(id))
+                                        .build()
+                                }
+                                subscriber.onNext(control)
+                            }
+                        }
+                    }
+                }
+
+                override fun cancel() {
+                    if (cancelled.compareAndSet(false, true)) {
+                        job?.cancel()
+                    }
+                }
+            })
         }
-        return SimplePublisher(controls)
     }
 
     override fun performControlAction(
@@ -87,23 +135,75 @@ class BleConnectControlsService : ControlsProviderService() {
         consumer.accept(if (sent) ControlAction.RESPONSE_OK else ControlAction.RESPONSE_FAIL)
     }
 
-    private class SimplePublisher(
+    /**
+     * Reactive Streams compliant finite publisher that honors `request(n)` counts
+     * strictly (required by Samsung SmartThings / Android Device Controls).
+     */
+    private class PagedPublisher(
         private val items: List<Control>,
     ) : Flow.Publisher<Control> {
         override fun subscribe(subscriber: Flow.Subscriber<in Control>) {
             subscriber.onSubscribe(object : Flow.Subscription {
-                private var done = false
+                private val index = AtomicInteger(0)
+                private val finished = AtomicBoolean(false)
+
                 override fun request(n: Long) {
-                    if (done || n <= 0) return
-                    done = true
-                    items.forEach { subscriber.onNext(it) }
-                    subscriber.onComplete()
+                    if (finished.get() || n <= 0L) return
+                    var remaining = n
+                    while (remaining > 0L) {
+                        val i = index.getAndIncrement()
+                        if (i >= items.size) {
+                            if (finished.compareAndSet(false, true)) {
+                                subscriber.onComplete()
+                            }
+                            return
+                        }
+                        subscriber.onNext(items[i])
+                        remaining--
+                    }
+                    if (index.get() >= items.size && finished.compareAndSet(false, true)) {
+                        subscriber.onComplete()
+                    }
                 }
 
                 override fun cancel() {
-                    done = true
+                    finished.set(true)
                 }
             })
+        }
+    }
+
+    companion object {
+        private fun appPendingIntent(context: Context, controlId: String): PendingIntent =
+            PendingIntent.getActivity(
+                context,
+                controlId.hashCode(),
+                Intent(context, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+        private fun buildStatelessControl(context: Context, cmd: RemoteCommand): Control =
+            Control.StatelessBuilder(cmd.id, appPendingIntent(context, cmd.id))
+                .setTitle(cmd.name)
+                .setSubtitle("BLEConnect PC")
+                .setStructure("BLEConnect")
+                .setDeviceType(DeviceTypes.TYPE_ROUTINE)
+                .build()
+
+        /**
+         * Prompts Android / Samsung SmartThings to add a command directly to
+         * Device Controls from the BLEConnect Commands screen (API 30+).
+         */
+        fun requestAddCommand(context: Context, cmd: RemoteCommand): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+            return runCatching {
+                val component = ComponentName(context, BleConnectControlsService::class.java)
+                val control = buildStatelessControl(context, cmd)
+                requestAddControl(context, component, control)
+                true
+            }.getOrDefault(false)
         }
     }
 }

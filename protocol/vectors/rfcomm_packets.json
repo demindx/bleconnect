@@ -504,6 +504,66 @@
           "id": null
         }
       }
+    },
+    {
+      "name": "rfcomm_roundtrip_notification",
+      "description": "Phone-to-PC mirrored notification packet round-trips losslessly.",
+      "kind": "rfcomm_roundtrip",
+      "inputs": {
+        "packet": {
+          "type": "notification",
+          "body": {
+            "id": "0|org.telegram.messenger|1",
+            "app_name": "Telegram",
+            "package": "org.telegram.messenger",
+            "title": "Alex",
+            "text": "Hey!"
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      },
+      "expected": {
+        "frame": "hex:000000a47b2276657273696f6e223a322c2274797065223a226e6f74696669636174696f6e222c22626f6479223a7b226964223a22307c6f72672e74656c656772616d2e6d657373656e6765727c31222c226170705f6e616d65223a2254656c656772616d222c227061636b616765223a226f72672e74656c656772616d2e6d657373656e676572222c227469746c65223a22416c6578222c2274657874223a2248657921227d7d00000000",
+        "packet": {
+          "type": "notification",
+          "body": {
+            "id": "0|org.telegram.messenger|1",
+            "app_name": "Telegram",
+            "package": "org.telegram.messenger",
+            "title": "Alex",
+            "text": "Hey!"
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      }
+    },
+    {
+      "name": "rfcomm_roundtrip_notification_removed",
+      "description": "Phone-to-PC notification dismissal packet round-trips losslessly.",
+      "kind": "rfcomm_roundtrip",
+      "inputs": {
+        "packet": {
+          "type": "notification_removed",
+          "body": {
+            "id": "0|org.telegram.messenger|1"
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      },
+      "expected": {
+        "frame": "hex:000000567b2276657273696f6e223a322c2274797065223a226e6f74696669636174696f6e5f72656d6f766564222c22626f6479223a7b226964223a22307c6f72672e74656c656772616d2e6d657373656e6765727c31227d7d00000000",
+        "packet": {
+          "type": "notification_removed",
+          "body": {
+            "id": "0|org.telegram.messenger|1"
+          },
+          "payload": "hex:",
+          "id": null
+        }
+      }
     }
   ]
 }

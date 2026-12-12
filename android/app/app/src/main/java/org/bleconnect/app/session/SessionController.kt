@@ -123,7 +123,9 @@ class SessionController(
 
     init {
         appState.setSelectedPeer(prefs.getString(KEY_SELECTED_PEER, null))
-        appState.setRemoteCommands(loadCachedCommands())
+        val cachedCommands = loadCachedCommands()
+        appState.setRemoteCommands(cachedCommands)
+        CommandTileHelper.syncSlots(appContext, cachedCommands.size)
         appState.setNotificationsEnabled(prefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true))
         appState.setMutedNotificationPackages(
             prefs.getStringSet(KEY_MUTED_NOTIFICATION_PACKAGES, emptySet())?.toSet() ?: emptySet(),
@@ -509,7 +511,7 @@ class SessionController(
         }
         appState.setRemoteCommands(list)
         saveCachedCommands(list)
-        CommandTileHelper.refreshAllTiles(appContext)
+        CommandTileHelper.syncSlots(appContext, list.size)
         appState.log(TAG, "synced ${list.size} PC commands")
     }
 

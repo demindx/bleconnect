@@ -34,6 +34,15 @@ pub struct BatteryInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhoneNotification {
+    pub id: String,
+    pub app_name: String,
+    pub package: String,
+    pub title: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BluetoothDevice {
     pub address: String,
     pub name: String,
@@ -77,9 +86,15 @@ pub struct CommandExecutionResult {
     pub message: String,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
     pub clipboard_enabled: bool,
+    #[serde(default = "default_true")]
+    pub notifications_enabled: bool,
     pub download_dir: String,
     pub autostart: bool,
     #[serde(default)]
@@ -92,6 +107,7 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             clipboard_enabled: true,
+            notifications_enabled: true,
             download_dir: "~/Downloads/bleconnect".to_string(),
             autostart: false,
             commands: Vec::new(),
@@ -244,4 +260,11 @@ pub trait AndroidSetupPort: Send + Sync {
 #[async_trait]
 pub trait CommandExecutorPort: Send + Sync {
     async fn execute(&self, command: &str) -> CommandExecutionResult;
+}
+
+/// Displays and dismisses mirrored Android phone notifications on the desktop.
+#[async_trait]
+pub trait NotificationPort: Send + Sync {
+    async fn show(&self, notification: &PhoneNotification) -> Result<(), PortError>;
+    async fn dismiss(&self, id: &str) -> Result<(), PortError>;
 }

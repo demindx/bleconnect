@@ -37,6 +37,9 @@ class AppState {
     private val _clipboardEnabled = MutableStateFlow(true)
     val clipboardEnabled: StateFlow<Boolean> = _clipboardEnabled.asStateFlow()
 
+    private val _notificationsEnabled = MutableStateFlow(true)
+    val notificationsEnabled: StateFlow<Boolean> = _notificationsEnabled.asStateFlow()
+
     private val _peerAddress = MutableStateFlow<String?>(null)
     val peerAddress: StateFlow<String?> = _peerAddress.asStateFlow()
 
@@ -83,6 +86,10 @@ class AppState {
 
     fun setClipboardEnabled(enabled: Boolean) {
         _clipboardEnabled.value = enabled
+    }
+
+    fun setNotificationsEnabled(enabled: Boolean) {
+        _notificationsEnabled.value = enabled
     }
 
     fun setPeer(address: String?, name: String? = null) {

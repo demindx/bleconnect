@@ -17,6 +17,8 @@ const val COMMANDS_SYNC = "commands_sync"
 const val COMMAND_RUN = "command_run"
 const val COMMAND_RESULT = "command_result"
 const val BATTERY = "battery"
+const val NOTIFICATION = "notification"
+const val NOTIFICATION_REMOVED = "notification_removed"
 const val ERROR = "error"
 
 const val FILE_OFFER = "file_offer"
@@ -40,6 +42,8 @@ val CONTROL_TYPES: Set<String> = setOf(
     COMMAND_RUN,
     COMMAND_RESULT,
     BATTERY,
+    NOTIFICATION,
+    NOTIFICATION_REMOVED,
     ERROR,
 )
 

@@ -13,6 +13,7 @@
 pub mod android_setup;
 pub mod commands;
 pub mod filesystem;
+pub mod notifications;
 pub mod settings;
 pub mod trusted_devices;
 pub mod util;
@@ -26,7 +27,7 @@ use std::sync::Arc;
 
 use bleconnect_core::ports::{
     AndroidSetupPort, AutostartPort, ClipboardPort, ClipboardSnapshot, ClipboardWatcher,
-    CommandExecutorPort, PairingPort, PortError, RemoteCommand, RfcommAcceptor,
+    CommandExecutorPort, NotificationPort, PairingPort, PortError, RemoteCommand, RfcommAcceptor,
 };
 use tracing::warn;
 
@@ -110,6 +111,11 @@ pub fn command_executor() -> Arc<dyn CommandExecutorPort> {
 /// Returns the 4 OS-appropriate default remote commands.
 pub fn default_commands() -> Vec<RemoteCommand> {
     commands::default_commands()
+}
+
+/// Returns the platform desktop notification adapter (Linux D-Bus / Windows Toast).
+pub fn notifications() -> Arc<dyn NotificationPort> {
+    Arc::new(notifications::DesktopNotificationAdapter::new())
 }
 
 /// Returns the platform clipboard reader/writer and optional change watcher.

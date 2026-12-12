@@ -500,6 +500,7 @@ async fn app_controller_enforces_command_allowlist_and_seeds_defaults() {
         None,
         None,
         Some(exec.clone()),
+        None,
         defaults,
     );
     ctrl.initialize().await;
@@ -545,4 +546,71 @@ async fn app_controller_enforces_command_allowlist_and_seeds_defaults() {
     );
     ctrl.set_connection_state(ConnectionState::Listening, None);
     assert_eq!(ctrl.snapshot().peer_battery, None);
+}
+
+#[tokio::test]
+async fn app_controller_forwards_and_dismisses_phone_notifications() {
+    #[derive(Default)]
+    struct FakeNotificationPort {
+        shown: Mutex<Vec<bleconnect_core::ports::PhoneNotification>>,
+        dismissed: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl bleconnect_core::ports::NotificationPort for FakeNotificationPort {
+        async fn show(
+            &self,
+            notification: &bleconnect_core::ports::PhoneNotification,
+        ) -> Result<(), PortError> {
+            self.shown.lock().await.push(notification.clone());
+            Ok(())
+        }
+
+        async fn dismiss(&self, id: &str) -> Result<(), PortError> {
+            self.dismissed.lock().await.push(id.to_string());
+            Ok(())
+        }
+    }
+
+    let clipboard = Arc::new(ClipboardService::new(FakeClipboard::new(), true));
+    let settings = Arc::new(FakeSettingsStore(Mutex::new(AppSettings::default())));
+    let trusted = Arc::new(FakeTrustedStore(Mutex::new(Vec::new())));
+    let autostart = Arc::new(FakeAutostart(Mutex::new(false)));
+    let notif_port = Arc::new(FakeNotificationPort::default());
+
+    let ctrl = AppController::with_full_adapters(
+        clipboard,
+        settings,
+        trusted,
+        autostart,
+        None,
+        None,
+        None,
+        Some(notif_port.clone()),
+        Vec::new(),
+    );
+    ctrl.initialize().await;
+    assert!(ctrl.snapshot().settings.notifications_enabled);
+
+    let sample = bleconnect_core::ports::PhoneNotification {
+        id: "0|org.telegram.messenger|1|null|10200".into(),
+        app_name: "Telegram".into(),
+        package: "org.telegram.messenger".into(),
+        title: "Alex".into(),
+        text: "Hello from phone".into(),
+    };
+    ctrl.handle_phone_notification(sample.clone()).await;
+    assert_eq!(notif_port.shown.lock().await.len(), 1);
+
+    ctrl.handle_phone_notification_removed(&sample.id).await;
+    assert_eq!(
+        notif_port.dismissed.lock().await.as_slice(),
+        &[sample.id.as_str()]
+    );
+
+    // When disabled in settings, incoming notifications are suppressed.
+    ctrl.toggle_notifications(false).await.unwrap();
+    assert!(!ctrl.snapshot().settings.notifications_enabled);
+    ctrl.handle_phone_notification(sample).await;
+    assert_eq!(notif_port.shown.lock().await.len(), 1);
 }

@@ -16,6 +16,8 @@ pub const COMMANDS_SYNC: &str = "commands_sync";
 pub const COMMAND_RUN: &str = "command_run";
 pub const COMMAND_RESULT: &str = "command_result";
 pub const BATTERY: &str = "battery";
+pub const NOTIFICATION: &str = "notification";
+pub const NOTIFICATION_REMOVED: &str = "notification_removed";
 pub const ERROR: &str = "error";
 
 pub const FILE_OFFER: &str = "file_offer";
@@ -38,6 +40,8 @@ pub const CONTROL_TYPES: &[&str] = &[
     COMMAND_RUN,
     COMMAND_RESULT,
     BATTERY,
+    NOTIFICATION,
+    NOTIFICATION_REMOVED,
     ERROR,
 ];
 

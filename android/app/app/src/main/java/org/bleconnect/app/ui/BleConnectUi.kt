@@ -73,6 +73,7 @@ import java.util.Locale
 import org.bleconnect.app.AppGraph
 import org.bleconnect.app.data.SafFiles
 import org.bleconnect.app.service.BackgroundClipboardWatcher
+import org.bleconnect.app.service.BleConnectNotificationListener
 import org.bleconnect.app.service.BleConnectService
 import org.bleconnect.app.state.ConnectionStatus
 import org.bleconnect.app.transfer.ClipboardSendOutcome
@@ -817,12 +818,14 @@ private fun DevicesScreen(graph: AppGraph) {
 private fun SettingsScreen(graph: AppGraph) {
     val entries by graph.appState.log.collectAsState()
     val ringing by graph.appState.findPhoneRinging.collectAsState()
+    val notificationsEnabled by graph.appState.notificationsEnabled.collectAsState()
     val context = LocalContext.current
     val ext = LocalExtendedColors.current
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
 
     val btGranted = context.isGranted(Manifest.permission.BLUETOOTH_CONNECT, needsRuntime = Build.VERSION.SDK_INT >= 31)
     val notifGranted = context.isGranted(Manifest.permission.POST_NOTIFICATIONS, needsRuntime = Build.VERSION.SDK_INT >= 33)
+    val notifAccessGranted = BleConnectNotificationListener.hasNotificationAccess(context)
     val readLogsGranted = BackgroundClipboardWatcher.hasReadLogs(context)
     val overlayGranted = BackgroundClipboardWatcher.hasOverlay(context)
 
@@ -845,6 +848,54 @@ private fun SettingsScreen(graph: AppGraph) {
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
                 )
                 PermissionRow("Notifications", notifGranted, ext)
+            }
+        }
+
+        item {
+            M3Card {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Forward notifications to PC",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (notifAccessGranted && notificationsEnabled) {
+                                "Active — new phone notifications appear on your PC"
+                            } else if (!notifAccessGranted) {
+                                "Grant Notification access so BLEConnect can mirror alerts to PC"
+                            } else {
+                                "Paused — toggle on to resume forwarding"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = notificationsEnabled,
+                        onCheckedChange = { graph.session.setNotificationsEnabled(it) },
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                PermissionRow("Notification access", notifAccessGranted, ext)
+                if (!notifAccessGranted) {
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            runCatching { context.startActivity(intent) }
+                        },
+                    ) {
+                        Text("Open Notification access settings")
+                    }
+                }
             }
         }
 

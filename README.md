@@ -11,6 +11,8 @@
 - **Explicit File Transfers** — Send files in either direction with chunked streaming, live progress (`KB/MB`), cancellation, collision-safe filenames, and end-to-end **SHA-256** verification. Supports drag-and-drop onto the desktop window or the native Android file picker.
 - **Find Phone** — Trigger a loud ring on your Android phone from the desktop window or system tray, even when the screen is off.
 - **Custom PC Shell Commands & Android SmartHome Tiles** — Define custom PC shell commands (plus 4 OS-appropriate defaults: Lock, Suspend, Reboot, Shutdown) strictly on your PC allowlist, run them from the Android **Commands** tab, or pin them into Android's **Quick Settings → Device control (SmartHome)** shade via `ControlsProviderService`.
+- **Phone Battery Level on PC** — Live Android battery percentage and charging indicator (`⚡`) shown right in the desktop system tray tooltip/menu and Material 3 **Overview** card.
+- **Phone Notifications → PC** — Mirror Android notifications natively to your Linux desktop (D-Bus `org.freedesktop.Notifications`, with synced dismissal when cleared on the phone) or Windows 10/11 (WinRT Toast notifications), with toggles on both phone and PC.
 - **Unified Material Design 3 UI** — Both the pure-Rust desktop companion (`egui`/`eframe` + native system tray on Linux `ksni` and Windows `tray-icon`) and the native Kotlin Android app (Jetpack Compose Material 3) share the same Cobalt (`#415F91`) dark/light palette, 4-tab navigation (`Overview`, `Files`, `Devices`, `Settings`), and geometric iconography.
 - **Single RFCOMM v2 Transport** — Everything runs over one multiplexed Bluetooth Classic RFCOMM stream (SDP UUID `d37b4a30-8e74-4f36-9a01-7d3a8f7c2b10`). The PC runs the persistent RFCOMM server accepting only trusted/bonded peers; Android connects automatically in a foreground service with exponential backoff (`1, 2, 5, 10, 30s`).
 
@@ -101,6 +103,7 @@ Because Android 10+ restricts background clipboard reads, you can either tap **S
 - **Files (Phone → PC):** Open **Files** on Android, tap **Pick and send file**, and pick any document or photo. Received files on desktop are saved to `~/Downloads/bleconnect` (configurable in **Settings**).
 - **Find Phone:** Click **Find phone** on the desktop **Overview** tab or tray menu; tap **Stop ringing** on either device to silence it.
 - **PC Commands & SmartHome:** Manage commands on the desktop **Commands** tab (4 defaults included). Run them from Android's **Commands** tab or pin them in **Quick Settings → Device control → BLEConnect**.
+- **Phone Notifications → PC:** On Android, open **Settings → Forward notifications to PC → Open Notification access settings** and enable **BLEConnect**. New phone notifications appear natively on Linux (D-Bus) and Windows (Toast) and can be toggled on either device.
 
 ---
 

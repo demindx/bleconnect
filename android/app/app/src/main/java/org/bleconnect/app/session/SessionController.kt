@@ -34,6 +34,8 @@ import org.bleconnect.app.protocol.FILE_OFFER
 import org.bleconnect.app.protocol.FILE_REJECT
 import org.bleconnect.app.protocol.FILE_RESULT
 import org.bleconnect.app.protocol.MAX_CLIPBOARD_BYTES
+import org.bleconnect.app.protocol.NOTIFICATION
+import org.bleconnect.app.protocol.NOTIFICATION_REMOVED
 import org.bleconnect.app.protocol.Packet
 import org.bleconnect.app.protocol.jsonInteger
 import org.bleconnect.app.protocol.jsonString
@@ -57,6 +59,7 @@ private const val APP_VERSION = "0.2.0"
 private const val PREFS_NAME = "bleconnect_prefs"
 private const val KEY_SELECTED_PEER = "selected_peer"
 private const val KEY_REMOTE_COMMANDS = "remote_commands"
+private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
 private const val CHUNK_SIZE = 64 * 1024
 private const val MAX_FILE_SIZE = 1024L * 1024L * 1024L
 
@@ -119,6 +122,7 @@ class SessionController(
     init {
         appState.setSelectedPeer(prefs.getString(KEY_SELECTED_PEER, null))
         appState.setRemoteCommands(loadCachedCommands())
+        appState.setNotificationsEnabled(prefs.getBoolean(KEY_NOTIFICATIONS_ENABLED, true))
         refreshBondedPeers()
     }
 
@@ -294,6 +298,49 @@ class SessionController(
 
     fun setClipboardEnabled(enabled: Boolean) {
         appState.setClipboardEnabled(enabled)
+    }
+
+    fun setNotificationsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_NOTIFICATIONS_ENABLED, enabled).apply()
+        appState.setNotificationsEnabled(enabled)
+    }
+
+    fun sendNotification(
+        id: String,
+        appName: String,
+        pkg: String,
+        title: String,
+        text: String,
+    ) {
+        if (!appState.notificationsEnabled.value) return
+        val link = activeLink ?: return
+        if (appState.connection.value != ConnectionStatus.CONNECTED) return
+        scope.launch {
+            runCatching {
+                val body = JsonObject().apply {
+                    addProperty("id", id.take(256))
+                    addProperty("app_name", appName.take(128))
+                    addProperty("package", pkg.take(256))
+                    addProperty("title", title.take(256))
+                    addProperty("text", text.take(1024))
+                }
+                link.send(Packet(NOTIFICATION, body))
+            }
+        }
+    }
+
+    fun sendNotificationRemoved(id: String) {
+        if (!appState.notificationsEnabled.value) return
+        val link = activeLink ?: return
+        if (appState.connection.value != ConnectionStatus.CONNECTED) return
+        scope.launch {
+            runCatching {
+                val body = JsonObject().apply {
+                    addProperty("id", id.take(256))
+                }
+                link.send(Packet(NOTIFICATION_REMOVED, body))
+            }
+        }
     }
 
     fun stopFindPhone() {

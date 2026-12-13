@@ -2,16 +2,21 @@ package org.bleconnect.app.data
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import org.bleconnect.app.R
 
 /**
  * Find-phone playback (specification 12.2): a bundled asset played by
- * [MediaPlayer] on [STREAM_MUSIC] with the current stream volume saved and
- * restored, default 30 seconds, hard maximum 120 seconds.
+ * [MediaPlayer] on [AudioManager.STREAM_ALARM] with explicit routing to
+ * [AudioDeviceInfo.TYPE_BUILTIN_SPEAKER] so Bluetooth A2DP (e.g. PC speakers
+ * or headphones) never steals the ring. Current alarm stream volume is saved
+ * and restored on stop; default 30 seconds, hard maximum 120 seconds.
  *
  * All MediaPlayer work is marshalled to the main thread because the player
  * posts its callbacks to the creating thread's looper.
@@ -48,20 +53,20 @@ class FindPhonePlayer(
     val isRinging: Boolean
         get() = player != null
 
-    /** Start (or restart) the find-phone sound. */
+    /** Start (or restart) the find-phone sound on the phone's built-in speaker. */
     fun play(durationSeconds: Double, volume: Double) {
         mainHandler.post {
             stopInternal()
-            val maxVolume = audioManager?.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+            val maxVolume = audioManager?.getStreamMaxVolume(AudioManager.STREAM_ALARM)
                 ?: 0
             val target = (volume.coerceIn(0.0, 1.0) * maxVolume)
                 .toInt()
                 .coerceIn(0, maxVolume)
-            savedVolume = audioManager?.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) ?: -1
+            savedVolume = audioManager?.getStreamVolume(AudioManager.STREAM_ALARM) ?: -1
             if (savedVolume >= 0) {
                 try {
                     audioManager?.setStreamVolume(
-                        android.media.AudioManager.STREAM_MUSIC,
+                        AudioManager.STREAM_ALARM,
                         target,
                         0,
                     )
@@ -75,10 +80,18 @@ class FindPhonePlayer(
             val newPlayer = MediaPlayer()
             newPlayer.setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                     .build(),
             )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val speaker = audioManager
+                    ?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                    ?.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                if (speaker != null) {
+                    newPlayer.setPreferredDevice(speaker)
+                }
+            }
             newPlayer.setDataSource(
                 appContext,
                 Uri.parse("android.resource://${appContext.packageName}/${R.raw.find_phone}"),
@@ -128,7 +141,7 @@ class FindPhonePlayer(
         savedVolume = -1
         if (volume >= 0) {
             try {
-                audioManager?.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, volume, 0)
+                audioManager?.setStreamVolume(AudioManager.STREAM_ALARM, volume, 0)
             } catch (ignored: SecurityException) {
                 // Nothing to restore if the policy refuses.
             }

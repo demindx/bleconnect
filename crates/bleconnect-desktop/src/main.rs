@@ -2,12 +2,14 @@
 //! desktop companion (Linux + Windows).
 
 mod settings_window;
+mod single_instance;
 mod theme;
 mod tray;
 #[cfg(target_os = "windows")]
 mod tray_windows;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use bleconnect_core::clipboard_service::ClipboardService;
@@ -65,6 +67,8 @@ enum Commands {
         address: Option<String>,
         path: PathBuf,
     },
+    /// Open only the Material 3 window without a system tray (quits when closed)
+    Window,
     /// Start the system tray app and Material 3 egui window
     Tray {
         /// Open the Material 3 window immediately
@@ -95,7 +99,8 @@ fn main() {
 
     let command = cli.command.unwrap_or(Commands::Tray { window: true });
     match command {
-        Commands::Tray { window } => run_tray_app(rt, window),
+        Commands::Tray { window } => run_tray_app(rt, window, true),
+        Commands::Window => run_tray_app(rt, true, false),
         other => {
             if let Err(err) = rt.block_on(run_cli_command(other)) {
                 eprintln!("error: {err}");
@@ -197,12 +202,29 @@ async fn run_cli_command(cmd: Commands) -> Result<(), PortError> {
             };
             println!("{msg}");
         }
-        Commands::Tray { .. } => unreachable!(),
+        Commands::Tray { .. } | Commands::Window => unreachable!(),
     }
     Ok(())
 }
 
-fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
+fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool, with_tray: bool) {
+    let activation_cmd = if open_window_now {
+        single_instance::ActivationCommand::Show
+    } else {
+        single_instance::ActivationCommand::Ping
+    };
+    let single_instance = match single_instance::SingleInstance::acquire(activation_cmd) {
+        Ok(single_instance::AcquireOutcome::ForwardedToExisting) => {
+            info!("BLEConnect is already running; activated existing instance");
+            return;
+        }
+        Ok(single_instance::AcquireOutcome::Primary(guard)) => Some(guard),
+        Err(err) => {
+            warn!("single-instance lock unavailable ({err}); continuing anyway");
+            None
+        }
+    };
+
     let handle = rt.handle().clone();
 
     let (clip_port, clip_watcher) = bleconnect_platform::clipboard();
@@ -227,14 +249,31 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
 
     let (stop_tx, stop_rx) = watch::channel(false);
     let (ui_tx, mut ui_rx) = mpsc::unbounded_channel();
+    let (focus_tx, focus_rx) = watch::channel(0u64);
+    let window_open = Arc::new(AtomicBool::new(false));
+
+    let _instance_handle = single_instance.map(|guard| {
+        let ui_tx_ipc = ui_tx.clone();
+        let focus_tx_ipc = focus_tx.clone();
+        let window_open_ipc = Arc::clone(&window_open);
+        guard.spawn_listener(move |cmd| {
+            if matches!(cmd, single_instance::ActivationCommand::Show) {
+                focus_tx_ipc.send_modify(|n| *n = n.wrapping_add(1));
+                if !window_open_ipc.load(Ordering::SeqCst) {
+                    let _ = ui_tx_ipc.send(TrayCommand::OpenWindow);
+                }
+            }
+        })
+    });
 
     // Start platform system tray.
     #[cfg(target_os = "linux")]
-    let linux_tray_handle = {
+    let linux_tray_handle = if with_tray {
         let tray = crate::tray::BleConnectTray::new(
             Arc::clone(&controller),
             handle.clone(),
             ui_tx.clone(),
+            focus_tx.clone(),
             stop_tx.clone(),
         );
         let tray_service = ksni::TrayService::new(tray);
@@ -248,17 +287,22 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
                 tray_handle_sub.update(|_| {});
             }
         });
-        tray_handle
+        Some(tray_handle)
+    } else {
+        None
     };
 
     #[cfg(target_os = "windows")]
-    crate::tray_windows::spawn_windows_tray(
-        Arc::clone(&controller),
-        handle.clone(),
-        ui_tx.clone(),
-        stop_tx.clone(),
-        stop_rx.clone(),
-    );
+    if with_tray {
+        crate::tray_windows::spawn_windows_tray(
+            Arc::clone(&controller),
+            handle.clone(),
+            ui_tx.clone(),
+            focus_tx.clone(),
+            stop_tx.clone(),
+            stop_rx.clone(),
+        );
+    }
 
     // Start local clipboard watcher -> send to active RFCOMM session.
     if let Some(watcher) = clip_watcher {
@@ -384,23 +428,28 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
         }
     });
 
-    while let Some(cmd) = rt.block_on(ui_rx.recv()) {
+    'ui_loop: while let Some(cmd) = rt.block_on(ui_rx.recv()) {
         match cmd {
             TrayCommand::OpenWindow => {
-                if let Err(err) = settings_window::run_settings_window(
+                window_open.store(true, Ordering::SeqCst);
+                let win_res = settings_window::run_settings_window(
                     Arc::clone(&controller),
                     handle.clone(),
                     stop_rx.clone(),
-                ) {
+                    focus_rx.clone(),
+                );
+                window_open.store(false, Ordering::SeqCst);
+                if let Err(err) = win_res {
                     tracing::error!("window error: {err}");
+                }
+                // In window-only mode closing the window quits the app.
+                if !with_tray {
+                    break;
                 }
                 // Drain duplicate OpenWindow clicks queued while the window was open.
                 while let Ok(pending) = ui_rx.try_recv() {
                     if matches!(pending, TrayCommand::Quit) {
-                        let _ = stop_tx.send(true);
-                        #[cfg(target_os = "linux")]
-                        linux_tray_handle.shutdown();
-                        return;
+                        break 'ui_loop;
                     }
                 }
             }
@@ -409,5 +458,7 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool) {
     }
     let _ = stop_tx.send(true);
     #[cfg(target_os = "linux")]
-    linux_tray_handle.shutdown();
+    if let Some(handle) = &linux_tray_handle {
+        handle.shutdown();
+    }
 }

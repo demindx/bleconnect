@@ -53,6 +53,7 @@ pub fn spawn_windows_tray(
     controller: Arc<AppController>,
     runtime: Handle,
     ui_tx: mpsc::UnboundedSender<TrayCommand>,
+    focus_tx: watch::Sender<u64>,
     stop_tx: watch::Sender<bool>,
     stop_rx: watch::Receiver<bool>,
 ) {
@@ -111,6 +112,7 @@ pub fn spawn_windows_tray(
                 }
                 while let Ok(ev) = menu_rx.try_recv() {
                     if ev.id == item_open.id() {
+                        focus_tx.send_modify(|n| *n = n.wrapping_add(1));
                         let _ = ui_tx.send(TrayCommand::OpenWindow);
                     } else if ev.id == item_find.id() {
                         let ctrl = Arc::clone(&controller);

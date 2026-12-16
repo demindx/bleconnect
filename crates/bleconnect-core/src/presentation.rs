@@ -186,6 +186,7 @@ impl AppController {
         *self.session.lock().await = None;
         self.update(|s| {
             s.peer_battery = None;
+            s.active_transfer = None;
         });
     }
 
@@ -236,10 +237,10 @@ impl AppController {
     }
 
     pub async fn toggle_clipboard(&self, enabled: bool) -> Result<(), PortError> {
-        self.clipboard.set_enabled(enabled).await;
         let mut settings = self.snapshot().settings;
         settings.clipboard_enabled = enabled;
         self.settings_store.save(&settings).await?;
+        self.clipboard.set_enabled(enabled).await;
         self.update(|s| s.settings = settings);
         Ok(())
     }

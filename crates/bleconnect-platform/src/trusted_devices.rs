@@ -4,14 +4,19 @@ use std::path::PathBuf;
 
 use async_trait::async_trait;
 use bleconnect_core::ports::{PeerInfo, PortError, TrustedDeviceStore};
+use tokio::sync::Mutex;
 
 pub struct JsonTrustedDeviceStore {
     path: PathBuf,
+    write_lock: Mutex<()>,
 }
 
 impl JsonTrustedDeviceStore {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            write_lock: Mutex::new(()),
+        }
     }
 
     pub fn default_path() -> PathBuf {
@@ -33,7 +38,8 @@ impl TrustedDeviceStore for JsonTrustedDeviceStore {
     }
 
     async fn save(&self, peer: PeerInfo) -> Result<(), PortError> {
-        let mut items = self.list().await.unwrap_or_default();
+        let _guard = self.write_lock.lock().await;
+        let mut items = self.list().await?;
         let addr = peer.address.to_uppercase();
         items.retain(|p| p.address.to_uppercase() != addr);
         items.push(PeerInfo {
@@ -45,12 +51,15 @@ impl TrustedDeviceStore for JsonTrustedDeviceStore {
         }
         let json = serde_json::to_string_pretty(&items)
             .map_err(|e| PortError::Storage(e.to_string()))?;
-        tokio::fs::write(&self.path, json).await?;
+        let tmp = self.path.with_extension("json.tmp");
+        tokio::fs::write(&tmp, json).await?;
+        tokio::fs::rename(&tmp, &self.path).await?;
         Ok(())
     }
 
     async fn remove(&self, address: &str) -> Result<(), PortError> {
-        let mut items = self.list().await.unwrap_or_default();
+        let _guard = self.write_lock.lock().await;
+        let mut items = self.list().await?;
         let addr = address.to_uppercase();
         items.retain(|p| p.address.to_uppercase() != addr);
         if let Some(parent) = self.path.parent() {
@@ -58,7 +67,9 @@ impl TrustedDeviceStore for JsonTrustedDeviceStore {
         }
         let json = serde_json::to_string_pretty(&items)
             .map_err(|e| PortError::Storage(e.to_string()))?;
-        tokio::fs::write(&self.path, json).await?;
+        let tmp = self.path.with_extension("json.tmp");
+        tokio::fs::write(&tmp, json).await?;
+        tokio::fs::rename(&tmp, &self.path).await?;
         Ok(())
     }
 }

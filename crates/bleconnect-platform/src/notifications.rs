@@ -12,7 +12,7 @@
 use bleconnect_core::ports::{NotificationPort, PhoneNotification, PortError};
 
 #[cfg(target_os = "linux")]
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 #[cfg(target_os = "linux")]
 use tokio::sync::Mutex;
 
@@ -34,10 +34,14 @@ pub fn format_notification_summary(app_name: &str, title: &str) -> String {
     }
 }
 
-/// Escapes special XML characters for Windows Toast XML payloads.
+/// Escapes special XML characters and strips XML 1.0 illegal control characters
+/// for Windows Toast XML payloads.
 pub fn xml_escape(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.chars() {
+        if ch.is_control() && !matches!(ch, '\t' | '\n' | '\r') {
+            continue;
+        }
         match ch {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
@@ -104,9 +108,13 @@ pub fn matches_running_process(package: &str, app_name: &str, running: &[String]
     let candidates = desktop_process_candidates(package);
     if !candidates.is_empty() {
         return normalized_running.iter().any(|proc_name| {
-            candidates
-                .iter()
-                .any(|cand| proc_name == cand || proc_name.starts_with(&format!("{cand}-")))
+            candidates.iter().any(|cand| {
+                if proc_name == cand || proc_name.starts_with(&format!("{cand}-")) {
+                    return true;
+                }
+                // Linux `/proc/<pid>/comm` is truncated to 15 bytes by the kernel.
+                cand.len() > 15 && proc_name == &cand[..15]
+            })
         });
     }
 
@@ -166,17 +174,81 @@ async fn running_process_names_async() -> Vec<String> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
+struct TrackedNotifications {
+    by_id: HashMap<String, u32>,
+    order: VecDeque<String>,
+}
+
+#[cfg(target_os = "linux")]
+impl TrackedNotifications {
+    fn new() -> Self {
+        Self {
+            by_id: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn insert(&mut self, id: String, dbus_id: u32) {
+        if self.by_id.contains_key(&id) {
+            self.by_id.insert(id, dbus_id);
+            return;
+        }
+        while self.by_id.len() >= 200 {
+            if let Some(oldest) = self.order.pop_front() {
+                self.by_id.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(id.clone());
+        self.by_id.insert(id, dbus_id);
+    }
+
+    fn remove(&mut self, id: &str) -> Option<u32> {
+        let removed = self.by_id.remove(id);
+        if removed.is_some() {
+            if let Some(pos) = self.order.iter().position(|k| k == id) {
+                self.order.remove(pos);
+            }
+        }
+        removed
+    }
+}
+
 pub struct DesktopNotificationAdapter {
     #[cfg(target_os = "linux")]
-    active_ids: Mutex<HashMap<String, u32>>,
+    active_ids: Mutex<TrackedNotifications>,
+    #[cfg(target_os = "linux")]
+    session_conn: Mutex<Option<zbus::Connection>>,
 }
 
 impl DesktopNotificationAdapter {
     pub fn new() -> Self {
         Self {
             #[cfg(target_os = "linux")]
-            active_ids: Mutex::new(HashMap::new()),
+            active_ids: Mutex::new(TrackedNotifications::new()),
+            #[cfg(target_os = "linux")]
+            session_conn: Mutex::new(None),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn dbus_connection(&self) -> Result<zbus::Connection, PortError> {
+        let mut guard = self.session_conn.lock().await;
+        if let Some(conn) = guard.as_ref() {
+            return Ok(conn.clone());
+        }
+        let conn = zbus::Connection::session()
+            .await
+            .map_err(|err| PortError::Unavailable(format!("dbus session unavailable: {err}")))?;
+        *guard = Some(conn.clone());
+        Ok(conn)
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn reset_dbus_connection(&self) {
+        *self.session_conn.lock().await = None;
     }
 }
 
@@ -195,16 +267,14 @@ impl NotificationPort for DesktopNotificationAdapter {
 
         let replaces_id = {
             let map = self.active_ids.lock().await;
-            map.get(&notification.id).copied().unwrap_or(0)
+            map.by_id.get(&notification.id).copied().unwrap_or(0)
         };
 
-        let conn = zbus::Connection::session()
-            .await
-            .map_err(|err| PortError::Unavailable(format!("dbus session unavailable: {err}")))?;
+        let conn = self.dbus_connection().await?;
 
         let actions: Vec<&str> = Vec::new();
         let hints: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
-        let reply = conn
+        let reply = match conn
             .call_method(
                 Some("org.freedesktop.Notifications"),
                 "/org/freedesktop/Notifications",
@@ -222,7 +292,13 @@ impl NotificationPort for DesktopNotificationAdapter {
                 ),
             )
             .await
-            .map_err(|err| PortError::Unavailable(format!("dbus Notify failed: {err}")))?;
+        {
+            Ok(r) => r,
+            Err(err) => {
+                self.reset_dbus_connection().await;
+                return Err(PortError::Unavailable(format!("dbus Notify failed: {err}")));
+            }
+        };
 
         let dbus_id: u32 = reply.body().deserialize().map_err(|err| {
             PortError::Unavailable(format!("dbus Notify reply decode failed: {err}"))
@@ -230,9 +306,6 @@ impl NotificationPort for DesktopNotificationAdapter {
 
         if !notification.id.is_empty() && dbus_id > 0 {
             let mut map = self.active_ids.lock().await;
-            if map.len() >= 200 {
-                map.clear();
-            }
             map.insert(notification.id.clone(), dbus_id);
         }
         Ok(())
@@ -248,10 +321,8 @@ impl NotificationPort for DesktopNotificationAdapter {
             return Ok(());
         };
 
-        let conn = zbus::Connection::session()
-            .await
-            .map_err(|err| PortError::Unavailable(format!("dbus session unavailable: {err}")))?;
-        let _ = conn
+        let conn = self.dbus_connection().await?;
+        if conn
             .call_method(
                 Some("org.freedesktop.Notifications"),
                 "/org/freedesktop/Notifications",
@@ -259,7 +330,11 @@ impl NotificationPort for DesktopNotificationAdapter {
                 "CloseNotification",
                 &(dbus_id,),
             )
-            .await;
+            .await
+            .is_err()
+        {
+            self.reset_dbus_connection().await;
+        }
         Ok(())
     }
 
@@ -286,18 +361,21 @@ impl NotificationPort for DesktopNotificationAdapter {
              [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('BLEConnect').Show($toast)"
         );
 
-        let status = tokio::process::Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                &script,
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
+        let mut cmd = tokio::process::Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .kill_on_drop(true);
+
+        let status = tokio::time::timeout(std::time::Duration::from_secs(10), cmd.status())
             .await
+            .map_err(|_| PortError::Unavailable("Windows Toast timed out".into()))?
             .map_err(|err| PortError::Unavailable(format!("Windows Toast launch failed: {err}")))?;
 
         if !status.success() {
@@ -315,7 +393,9 @@ impl NotificationPort for DesktopNotificationAdapter {
 
     async fn is_app_running(&self, package: &str, app_name: &str) -> bool {
         #[cfg(target_os = "linux")]
-        let procs = running_process_names();
+        let procs = tokio::task::spawn_blocking(running_process_names)
+            .await
+            .unwrap_or_default();
         #[cfg(target_os = "windows")]
         let procs = running_process_names_async().await;
         matches_running_process(package, app_name, &procs)
@@ -344,6 +424,7 @@ mod tests {
             xml_escape("Tom & Jerry <1> \"hi\" 'ok'"),
             "Tom &amp; Jerry &lt;1&gt; &quot;hi&quot; &apos;ok&apos;"
         );
+        assert_eq!(xml_escape("Hello\u{0000}\u{0007}\nWorld"), "Hello\nWorld");
     }
 
     #[test]
@@ -352,11 +433,17 @@ mod tests {
             "Telegram.exe".to_string(),
             "vesktop".to_string(),
             "obsidian".to_string(),
+            "kotatogram-desk".to_string(), // 15-byte Linux /proc/<pid>/comm truncation
         ];
         assert!(matches_running_process(
             "org.telegram.messenger",
             "Telegram",
             &procs
+        ));
+        assert!(matches_running_process(
+            "org.telegram.plus",
+            "Kotatogram",
+            &["kotatogram-desk".to_string()]
         ));
         assert!(matches_running_process("com.discord", "Discord", &procs));
         assert!(matches_running_process(

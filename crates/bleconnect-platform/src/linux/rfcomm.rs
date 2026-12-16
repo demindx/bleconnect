@@ -8,7 +8,7 @@ use bleconnect_core::protocol::{read_packet, write_packet, Packet, RFCOMM_SERVIC
 use bluer::rfcomm::{Profile, ProfileHandle, Role, SocketAddr, Stream};
 use bluer::{Address, Session};
 use futures::StreamExt;
-use tokio::io::{ReadHalf, WriteHalf};
+use tokio::io::{AsyncWriteExt, ReadHalf, WriteHalf};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
@@ -52,6 +52,8 @@ impl PacketLink for RfcommPacketLink {
     }
 
     async fn close(&self) -> Result<(), PortError> {
+        let mut writer = self.writer.lock().await;
+        let _ = writer.shutdown().await;
         Ok(())
     }
 }

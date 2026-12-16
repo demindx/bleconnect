@@ -38,7 +38,9 @@ impl SettingsStore for JsonSettingsStore {
         }
         let json = serde_json::to_string_pretty(settings)
             .map_err(|e| PortError::Storage(e.to_string()))?;
-        tokio::fs::write(&self.path, json).await?;
+        let tmp = self.path.with_extension("json.tmp");
+        tokio::fs::write(&tmp, json).await?;
+        tokio::fs::rename(&tmp, &self.path).await?;
         Ok(())
     }
 }

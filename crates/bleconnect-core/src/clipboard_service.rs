@@ -54,6 +54,7 @@ impl ClipboardService {
             return None;
         }
         state.last_sent = Some(snapshot.text.clone());
+        state.last_received = None;
         Some(snapshot.text.clone())
     }
 
@@ -63,16 +64,21 @@ impl ClipboardService {
             return Ok(false);
         }
         {
-            let mut state = self.state.lock().await;
+            let state = self.state.lock().await;
             if !state.enabled {
                 return Ok(false);
             }
             if state.last_sent.as_deref() == Some(text) {
                 return Ok(false);
             }
-            state.last_received = Some(text.to_string());
+            if state.last_received.as_deref() == Some(text) {
+                return Ok(false);
+            }
         }
         self.clipboard.write_text(text).await?;
+        let mut state = self.state.lock().await;
+        state.last_received = Some(text.to_string());
+        state.last_sent = None;
         Ok(true)
     }
 }

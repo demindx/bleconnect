@@ -118,7 +118,11 @@ impl ConnectionManager {
                         break;
                     }
                     on_state(ConnectionState::Backoff, None);
-                    let delay = self.backoff_delays[backoff_idx];
+                    let delay = self
+                        .backoff_delays
+                        .get(backoff_idx)
+                        .copied()
+                        .unwrap_or(Duration::from_secs(1));
                     tokio::select! {
                         _ = wait_stop(&mut stop_rx) => break,
                         _ = tokio::time::sleep(delay) => {}

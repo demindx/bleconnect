@@ -68,6 +68,7 @@ pub struct BleConnectWindow {
     controller: Arc<AppController>,
     runtime: Handle,
     stop_rx: watch::Receiver<bool>,
+    focus_rx: watch::Receiver<u64>,
     tab: NavTab,
     download_dir_draft: String,
     clipboard_draft: String,
@@ -82,12 +83,15 @@ impl BleConnectWindow {
         controller: Arc<AppController>,
         runtime: Handle,
         stop_rx: watch::Receiver<bool>,
+        mut focus_rx: watch::Receiver<u64>,
     ) -> Self {
+        let _ = focus_rx.borrow_and_update();
         let download_dir_draft = controller.snapshot().settings.download_dir;
         Self {
             controller,
             runtime,
             stop_rx,
+            focus_rx,
             tab: NavTab::Overview,
             download_dir_draft,
             clipboard_draft: String::new(),
@@ -1077,6 +1081,12 @@ impl eframe::App for BleConnectWindow {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
+        if self.focus_rx.has_changed().unwrap_or(false) {
+            let _ = self.focus_rx.borrow_and_update();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         ctx.request_repaint_after(Duration::from_millis(250));
 
         // Handle drag-and-drop files onto the window.
@@ -1230,6 +1240,7 @@ pub fn run_settings_window(
     controller: Arc<AppController>,
     runtime: Handle,
     stop_rx: watch::Receiver<bool>,
+    focus_rx: watch::Receiver<u64>,
 ) -> eframe::Result<()> {
     #[cfg(target_os = "linux")]
     let wl_display = Arc::new(std::sync::atomic::AtomicPtr::<std::ffi::c_void>::new(
@@ -1276,7 +1287,9 @@ pub fn run_settings_window(
                 }
             }
             let _ = cc;
-            Ok(Box::new(BleConnectWindow::new(controller, runtime, stop_rx)))
+            Ok(Box::new(BleConnectWindow::new(
+                controller, runtime, stop_rx, focus_rx,
+            )))
         }),
     );
 

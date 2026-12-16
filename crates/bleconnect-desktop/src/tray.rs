@@ -23,6 +23,7 @@ mod linux_impl {
         controller: Arc<AppController>,
         runtime: Handle,
         ui_tx: mpsc::UnboundedSender<TrayCommand>,
+        focus_tx: watch::Sender<u64>,
         stop_tx: watch::Sender<bool>,
     }
 
@@ -31,12 +32,14 @@ mod linux_impl {
             controller: Arc<AppController>,
             runtime: Handle,
             ui_tx: mpsc::UnboundedSender<TrayCommand>,
+            focus_tx: watch::Sender<u64>,
             stop_tx: watch::Sender<bool>,
         ) -> Self {
             Self {
                 controller,
                 runtime,
                 ui_tx,
+                focus_tx,
                 stop_tx,
             }
         }
@@ -144,6 +147,7 @@ mod linux_impl {
                 StandardItem {
                     label: "Open BLEConnect".to_string(),
                     activate: Box::new(|this: &mut Self| {
+                        this.focus_tx.send_modify(|n| *n = n.wrapping_add(1));
                         let _ = this.ui_tx.send(TrayCommand::OpenWindow);
                     }),
                     ..Default::default()

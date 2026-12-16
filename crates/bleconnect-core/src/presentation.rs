@@ -190,6 +190,24 @@ impl AppController {
         });
     }
 
+    /// Detach the active session only if it is still `expected` (prevents a
+    /// stale session task from clearing a newly attached session on rapid reconnect).
+    pub async fn detach_session_if(&self, expected: &Arc<Session>) {
+        let mut guard = self.session.lock().await;
+        if guard
+            .as_ref()
+            .map(|cur| Arc::ptr_eq(cur, expected))
+            .unwrap_or(false)
+        {
+            *guard = None;
+            drop(guard);
+            self.update(|s| {
+                s.peer_battery = None;
+                s.active_transfer = None;
+            });
+        }
+    }
+
     pub fn set_peer_battery(&self, battery: Option<BatteryInfo>) {
         self.update(|s| {
             s.peer_battery = battery;

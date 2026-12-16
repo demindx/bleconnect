@@ -1,21 +1,29 @@
 //! Material Design 3 desktop window (`egui` / `eframe`).
 //!
-//! Shares the exact same Material 3 color system, 4-tab information
-//! architecture (`Overview`, `Files`, `Devices`, `Settings`), and geometric
-//! iconography as the native Kotlin Android app (`BleConnectUi.kt`).
+//! Shares the exact same Material 3 color system, 5-tab information
+//! architecture (`Overview`, `Commands`, `Files`, `Devices`, `Settings`), and
+//! geometric iconography as the native Kotlin Android app (`BleConnectUi.kt`).
 //! Renders `AppSnapshot` from `AppController` and dispatches user actions back
-//! to `AppController` on the Tokio runtime; never imports BlueZ directly.
+//! to `AppController` on the Tokio runtime; never imports platform crates directly.
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
-use bleconnect_core::ports::{ConnectionState, TransferDirection, TransferPhase, TransferProgress};
+use bleconnect_core::ports::{
+    ConnectionState, FileSource, PortError, TransferDirection, TransferPhase, TransferProgress,
+};
 use bleconnect_core::presentation::{AppController, AppSnapshot};
-use bleconnect_platform::filesystem::{LocalFileSinkFactory, LocalFileSource};
 use eframe::egui::{self, Frame, Margin, RichText, Rounding, Sense, Stroke};
 use tokio::runtime::Handle;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
+
+/// Platform-provided file helper injected by the composition root (`main.rs`)
+/// so the UI layer stays free of direct `bleconnect_platform` imports.
+#[async_trait::async_trait]
+pub trait DesktopFileHelper: Send + Sync {
+    async fn open_file_source(&self, path: PathBuf) -> Result<Box<dyn FileSource>, PortError>;
+    fn expand_download_dir(&self, raw: &str) -> PathBuf;
+}
 
 use crate::theme::{
     apply_m3_theme, format_bytes, m3_card, m3_divider, m3_filled_button, m3_icon, m3_icon_badge,
@@ -69,6 +77,7 @@ pub struct BleConnectWindow {
     runtime: Handle,
     stop_rx: watch::Receiver<bool>,
     focus_rx: watch::Receiver<u64>,
+    fs_helper: Arc<dyn DesktopFileHelper>,
     tab: NavTab,
     download_dir_draft: String,
     clipboard_draft: String,
@@ -76,6 +85,15 @@ pub struct BleConnectWindow {
     adb_tcp_draft: String,
     cmd_name_draft: String,
     cmd_shell_draft: String,
+    picking_file: bool,
+    file_pick_tx: mpsc::UnboundedSender<Option<String>>,
+    file_pick_rx: mpsc::UnboundedReceiver<Option<String>>,
+    applied_dark_theme: Option<bool>,
+    cached_palette: Option<M3Palette>,
+    #[cfg(target_os = "linux")]
+    wl_display: Arc<std::sync::atomic::AtomicPtr<std::ffi::c_void>>,
+    #[cfg(target_os = "linux")]
+    wl_surface: Arc<std::sync::atomic::AtomicPtr<std::ffi::c_void>>,
 }
 
 impl BleConnectWindow {
@@ -84,14 +102,19 @@ impl BleConnectWindow {
         runtime: Handle,
         stop_rx: watch::Receiver<bool>,
         mut focus_rx: watch::Receiver<u64>,
+        fs_helper: Arc<dyn DesktopFileHelper>,
+        #[cfg(target_os = "linux")] wl_display: Arc<std::sync::atomic::AtomicPtr<std::ffi::c_void>>,
+        #[cfg(target_os = "linux")] wl_surface: Arc<std::sync::atomic::AtomicPtr<std::ffi::c_void>>,
     ) -> Self {
         let _ = focus_rx.borrow_and_update();
         let download_dir_draft = controller.snapshot().settings.download_dir;
+        let (file_pick_tx, file_pick_rx) = mpsc::unbounded_channel();
         Self {
             controller,
             runtime,
             stop_rx,
             focus_rx,
+            fs_helper,
             tab: NavTab::Overview,
             download_dir_draft,
             clipboard_draft: String::new(),
@@ -99,6 +122,15 @@ impl BleConnectWindow {
             adb_tcp_draft: String::new(),
             cmd_name_draft: String::new(),
             cmd_shell_draft: String::new(),
+            picking_file: false,
+            file_pick_tx,
+            file_pick_rx,
+            applied_dark_theme: None,
+            cached_palette: None,
+            #[cfg(target_os = "linux")]
+            wl_display,
+            #[cfg(target_os = "linux")]
+            wl_surface,
         }
     }
 
@@ -119,10 +151,11 @@ impl BleConnectWindow {
 
     fn trigger_send_file(&self, path: PathBuf) {
         let ctrl = Arc::clone(&self.controller);
+        let fs = Arc::clone(&self.fs_helper);
         self.runtime.spawn(async move {
-            match LocalFileSource::open(path).await {
+            match fs.open_file_source(path).await {
                 Ok(source) => {
-                    if let Err(err) = ctrl.send_file(&source).await {
+                    if let Err(err) = ctrl.send_file(source.as_ref()).await {
                         ctrl.set_error(Some(err.to_string()));
                     } else {
                         ctrl.set_status(Some("File sent successfully".into()));
@@ -315,7 +348,9 @@ impl BleConnectWindow {
                 if m3_tonal_button(ui, p, "Stop ring", connected).clicked() {
                     let ctrl = Arc::clone(&self.controller);
                     self.runtime.spawn(async move {
-                        let _ = ctrl.stop_find_phone().await;
+                        if let Err(err) = ctrl.stop_find_phone().await {
+                            ctrl.set_error(Some(err.to_string()));
+                        }
                     });
                 }
                 if m3_outlined_button(ui, p, "Send file", connected).clicked() {
@@ -358,7 +393,9 @@ impl BleConnectWindow {
                     if m3_switch(ui, p, &mut clip_enabled).changed() {
                         let ctrl = Arc::clone(&self.controller);
                         self.runtime.spawn(async move {
-                            let _ = ctrl.toggle_clipboard(clip_enabled).await;
+                            if let Err(err) = ctrl.toggle_clipboard(clip_enabled).await {
+                                ctrl.set_error(Some(err.to_string()));
+                            }
                         });
                     }
                 });
@@ -450,7 +487,9 @@ impl BleConnectWindow {
                     if m3_outlined_button(ui, p, "Reset defaults", true).clicked() {
                         let ctrl = Arc::clone(&self.controller);
                         self.runtime.spawn(async move {
-                            let _ = ctrl.reset_default_commands().await;
+                            if let Err(err) = ctrl.reset_default_commands().await {
+                                ctrl.set_error(Some(err.to_string()));
+                            }
                         });
                     }
                 });
@@ -486,7 +525,9 @@ impl BleConnectWindow {
                                 let id = cmd.id.clone();
                                 let ctrl = Arc::clone(&self.controller);
                                 self.runtime.spawn(async move {
-                                    let _ = ctrl.remove_command(&id).await;
+                                    if let Err(err) = ctrl.remove_command(&id).await {
+                                        ctrl.set_error(Some(err.to_string()));
+                                    }
                                 });
                             }
                             if m3_tonal_button(ui, p, "Test", true).clicked() {
@@ -534,10 +575,16 @@ impl BleConnectWindow {
                         .margin(Margin::symmetric(12.0, 10.0))
                         .desired_width((ui.available_width() - 196.0).max(120.0)),
                 );
-                if m3_outlined_button(ui, p, "Browse", true).clicked() {
-                    if let Some(picked) = pick_file_dialog() {
-                        self.file_path_draft = picked;
-                    }
+                let browse_label = if self.picking_file { "Opening..." } else { "Browse" };
+                if m3_outlined_button(ui, p, browse_label, !self.picking_file).clicked() {
+                    self.picking_file = true;
+                    let tx = self.file_pick_tx.clone();
+                    let egui_ctx = ui.ctx().clone();
+                    self.runtime.spawn_blocking(move || {
+                        let picked = pick_file_dialog();
+                        let _ = tx.send(picked);
+                        egui_ctx.request_repaint();
+                    });
                 }
                 if m3_filled_button(
                     ui,
@@ -555,9 +602,17 @@ impl BleConnectWindow {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 if m3_tonal_button(ui, p, "Open Downloads folder", true).clicked() {
-                    let dir = LocalFileSinkFactory::expand_tilde(&snap.settings.download_dir);
-                    let _ = std::fs::create_dir_all(&dir);
-                    open_folder_in_file_manager(&dir);
+                    let dir = self.fs_helper.expand_download_dir(&snap.settings.download_dir);
+                    let ctrl = Arc::clone(&self.controller);
+                    self.runtime.spawn_blocking(move || {
+                        if let Err(err) = std::fs::create_dir_all(&dir) {
+                            ctrl.set_error(Some(format!("Could not create download folder: {err}")));
+                            return;
+                        }
+                        if let Err(err) = open_folder_in_file_manager(&dir) {
+                            ctrl.set_error(Some(format!("Could not open folder: {err}")));
+                        }
+                    });
                 }
                 ui.label(
                     RichText::new(&snap.settings.download_dir)
@@ -704,7 +759,9 @@ impl BleConnectWindow {
                                 let addr = peer.address.clone();
                                 let ctrl = Arc::clone(&self.controller);
                                 self.runtime.spawn(async move {
-                                    let _ = ctrl.forget_device(&addr).await;
+                                    if let Err(err) = ctrl.forget_device(&addr).await {
+                                        ctrl.set_error(Some(err.to_string()));
+                                    }
                                 });
                             }
                             if is_active {
@@ -807,7 +864,9 @@ impl BleConnectWindow {
                     if m3_switch(ui, p, &mut clip_enabled).changed() {
                         let ctrl = Arc::clone(&self.controller);
                         self.runtime.spawn(async move {
-                            let _ = ctrl.toggle_clipboard(clip_enabled).await;
+                            if let Err(err) = ctrl.toggle_clipboard(clip_enabled).await {
+                                ctrl.set_error(Some(err.to_string()));
+                            }
                         });
                     }
                 });
@@ -832,7 +891,9 @@ impl BleConnectWindow {
                     if m3_switch(ui, p, &mut notif_enabled).changed() {
                         let ctrl = Arc::clone(&self.controller);
                         self.runtime.spawn(async move {
-                            let _ = ctrl.toggle_notifications(notif_enabled).await;
+                            if let Err(err) = ctrl.toggle_notifications(notif_enabled).await {
+                                ctrl.set_error(Some(err.to_string()));
+                            }
                         });
                     }
                 });
@@ -863,9 +924,12 @@ impl BleConnectWindow {
                     if m3_switch(ui, p, &mut skip_running).changed() {
                         let ctrl = Arc::clone(&self.controller);
                         self.runtime.spawn(async move {
-                            let _ = ctrl
+                            if let Err(err) = ctrl
                                 .toggle_skip_running_app_notifications(skip_running)
-                                .await;
+                                .await
+                            {
+                                ctrl.set_error(Some(err.to_string()));
+                            }
                         });
                     }
                 });
@@ -890,7 +954,9 @@ impl BleConnectWindow {
                     if m3_switch(ui, p, &mut autostart).changed() {
                         let ctrl = Arc::clone(&self.controller);
                         self.runtime.spawn(async move {
-                            let _ = ctrl.set_autostart(autostart).await;
+                            if let Err(err) = ctrl.set_autostart(autostart).await {
+                                ctrl.set_error(Some(err.to_string()));
+                            }
                         });
                     }
                 });
@@ -934,8 +1000,12 @@ impl BleConnectWindow {
                         .margin(Margin::symmetric(12.0, 10.0))
                         .desired_width((ui.available_width() - 96.0).max(120.0)),
                 );
-                if m3_filled_button(ui, p, "Save", true).clicked() {
-                    let dir = self.download_dir_draft.clone();
+                let trimmed_dir = self.download_dir_draft.trim();
+                let can_save_dir =
+                    !trimmed_dir.is_empty() && trimmed_dir != snap.settings.download_dir;
+                if m3_filled_button(ui, p, "Save", can_save_dir).clicked() {
+                    let dir = trimmed_dir.to_string();
+                    self.download_dir_draft = dir.clone();
                     let ctrl = Arc::clone(&self.controller);
                     self.runtime.spawn(async move {
                         if let Err(err) = ctrl.set_download_dir(dir).await {
@@ -1044,31 +1114,34 @@ impl BleConnectWindow {
             .inner_margin(Margin::symmetric(14.0, 10.0))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(text).color(fg).strong().size(13.0));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (rect, resp) =
-                            ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
-                        if resp.hovered() {
-                            ui.painter().circle_filled(
-                                rect.center(),
-                                12.0,
-                                fg.linear_multiply(0.14),
-                            );
-                        }
-                        crate::theme::paint_icon(
-                            ui.painter(),
-                            egui::Rect::from_center_size(rect.center(), egui::vec2(14.0, 14.0)),
-                            M3Icon::Close,
-                            fg,
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (rect, resp) =
+                        ui.allocate_exact_size(egui::vec2(24.0, 24.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().circle_filled(
+                            rect.center(),
+                            12.0,
+                            fg.linear_multiply(0.14),
                         );
-                        if resp.clicked() {
-                            if is_error {
-                                self.controller.set_error(None);
-                            } else {
-                                self.controller.set_status(None);
-                            }
+                    }
+                    crate::theme::paint_icon(
+                        ui.painter(),
+                        egui::Rect::from_center_size(rect.center(), egui::vec2(14.0, 14.0)),
+                        M3Icon::Close,
+                        fg,
+                    );
+                    if resp.clicked() {
+                        if is_error {
+                            self.controller.set_error(None);
+                        } else {
+                            self.controller.set_status(None);
                         }
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(text).color(fg).strong().size(13.0))
+                                .wrap(),
+                        );
                     });
                 });
             });
@@ -1087,7 +1160,12 @@ impl eframe::App for BleConnectWindow {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
-        ctx.request_repaint_after(Duration::from_millis(250));
+        while let Ok(picked) = self.file_pick_rx.try_recv() {
+            self.picking_file = false;
+            if let Some(path) = picked {
+                self.file_path_draft = path;
+            }
+        }
 
         // Handle drag-and-drop files onto the window.
         let dropped: Vec<PathBuf> = ctx.input(|i| {
@@ -1105,7 +1183,11 @@ impl eframe::App for BleConnectWindow {
         }
 
         let snap = self.controller.snapshot();
-        let palette = apply_m3_theme(ctx, snap.dark_theme);
+        if self.applied_dark_theme != Some(snap.dark_theme) {
+            self.cached_palette = Some(apply_m3_theme(ctx, snap.dark_theme));
+            self.applied_dark_theme = Some(snap.dark_theme);
+        }
+        let palette = self.cached_palette.unwrap();
 
         egui::SidePanel::left("m3_nav_rail")
             .resizable(false)
@@ -1173,25 +1255,45 @@ impl eframe::App for BleConnectWindow {
                 });
             });
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Unmap the Wayland surface while it is still guaranteed live (before
+        // `winit` drops `Window` on `run_native` return).
+        #[cfg(target_os = "linux")]
+        {
+            let display_ptr = self.wl_display.load(std::sync::atomic::Ordering::SeqCst);
+            let surface_ptr = self
+                .wl_surface
+                .swap(std::ptr::null_mut(), std::sync::atomic::Ordering::SeqCst);
+            if !display_ptr.is_null() && !surface_ptr.is_null() {
+                unmap_wayland_surface(display_ptr, surface_ptr);
+            }
+        }
+    }
 }
 
-fn open_folder_in_file_manager(dir: &std::path::Path) {
+fn open_folder_in_file_manager(dir: &std::path::Path) -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
     {
-        let _ = std::process::Command::new("explorer").arg(dir).spawn();
+        std::process::Command::new("explorer").arg(dir).spawn()?;
+        Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+        std::process::Command::new("xdg-open").arg(dir).spawn()?;
+        Ok(())
     }
 }
 
 fn pick_file_dialog() -> Option<String> {
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let script = "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.OpenFileDialog; if ($f.ShowDialog() -eq 'OK') { Write-Output $f.FileName }";
         if let Ok(out) = std::process::Command::new("powershell")
             .args(["-NoProfile", "-STA", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW)
             .output()
         {
             if out.status.success() {
@@ -1209,13 +1311,19 @@ fn pick_file_dialog() -> Option<String> {
             ("zenity", vec!["--file-selection"]),
             ("kdialog", vec!["--getopenfilename"]),
         ] {
-            if let Ok(out) = std::process::Command::new(cmd).args(args).output() {
-                if out.status.success() {
-                    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    if !s.is_empty() {
-                        return Some(s);
+            match std::process::Command::new(cmd).args(args).output() {
+                Ok(out) => {
+                    if out.status.success() {
+                        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if !s.is_empty() {
+                            return Some(s);
+                        }
                     }
+                    // User cancelled an installed dialog; do not spawn the fallback dialog.
+                    return None;
                 }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return None,
             }
         }
         None
@@ -1225,15 +1333,15 @@ fn pick_file_dialog() -> Option<String> {
 /// Open the Material 3 `egui` window on the caller thread, reusing `eframe`'s
 /// thread-local `winit::EventLoop` across open/close cycles.
 ///
-/// Pattern: Single-Thread Reused EventLoop + Wayland Post-Close Roundtrip
+/// Pattern: Single-Thread Reused EventLoop + Wayland `on_exit` Unmap
 /// Where: crates/bleconnect-desktop/src/settings_window.rs
 /// Why: `winit` 0.30 forbids creating more than one `EventLoop` per process
 ///      (`EventLoop can't be recreated`), so spawning a new thread per window
 ///      open fails on the second open. Reusing `eframe`'s thread-local
-///      `EventLoop` on the main thread allows unlimited open/close cycles, and
-///      calling `wl_display_roundtrip` immediately after `run_native` returns
-///      flushes the deferred `xdg_toplevel.destroy` on Wayland compositors
-///      (e.g., Niri) so `Win+Q` destroys the window surface immediately.
+///      `EventLoop` on the main thread allows unlimited open/close cycles;
+///      unmapping `wl_surface` inside `App::on_exit` (while guaranteed live)
+///      and flushing `wl_display_roundtrip` after `run_native` ensures Wayland
+///      compositors (e.g. Niri) remove the window immediately on `Win+Q`.
 /// Rejected alternative: spawning a fresh OS thread per open (hits winit's
 ///      process-wide `EventLoop` single-creation guard on reopen).
 pub fn run_settings_window(
@@ -1241,6 +1349,7 @@ pub fn run_settings_window(
     runtime: Handle,
     stop_rx: watch::Receiver<bool>,
     focus_rx: watch::Receiver<u64>,
+    fs_helper: Arc<dyn DesktopFileHelper>,
 ) -> eframe::Result<()> {
     #[cfg(target_os = "linux")]
     let wl_display = Arc::new(std::sync::atomic::AtomicPtr::<std::ffi::c_void>::new(
@@ -1255,6 +1364,12 @@ pub fn run_settings_window(
     #[cfg(target_os = "linux")]
     let wl_surface_capture = Arc::clone(&wl_surface);
 
+    let (repaint_stop_tx, mut repaint_stop_rx) = watch::channel(false);
+    let ctrl_watch = Arc::clone(&controller);
+    let rt_watch = runtime.clone();
+    let mut stop_watch = stop_rx.clone();
+    let mut focus_watch = focus_rx.clone();
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([760.0, 540.0])
@@ -1268,6 +1383,32 @@ pub fn run_settings_window(
         "BLEConnect",
         options,
         Box::new(move |cc| {
+            // Event-driven repaint watcher: wakes egui immediately on state,
+            // focus, or shutdown changes without 250ms idle polling.
+            let egui_ctx = cc.egui_ctx.clone();
+            let mut snap_sub = ctrl_watch.subscribe();
+            rt_watch.spawn(async move {
+                loop {
+                    tokio::select! {
+                        res = snap_sub.changed() => {
+                            if res.is_err() { break; }
+                            egui_ctx.request_repaint();
+                        }
+                        res = focus_watch.changed() => {
+                            if res.is_err() { break; }
+                            egui_ctx.request_repaint();
+                        }
+                        res = stop_watch.changed() => {
+                            if res.is_err() { break; }
+                            egui_ctx.request_repaint();
+                        }
+                        res = repaint_stop_rx.changed() => {
+                            if res.is_err() || *repaint_stop_rx.borrow() { break; }
+                        }
+                    }
+                }
+            });
+
             #[cfg(target_os = "linux")]
             {
                 use raw_window_handle::{
@@ -1286,19 +1427,27 @@ pub fn run_settings_window(
                     }
                 }
             }
-            let _ = cc;
             Ok(Box::new(BleConnectWindow::new(
-                controller, runtime, stop_rx, focus_rx,
+                controller,
+                runtime,
+                stop_rx,
+                focus_rx,
+                fs_helper,
+                #[cfg(target_os = "linux")]
+                wl_display_capture,
+                #[cfg(target_os = "linux")]
+                wl_surface_capture,
             )))
         }),
     );
 
+    let _ = repaint_stop_tx.send(true);
+
     #[cfg(target_os = "linux")]
-    {
+    if result.is_ok() {
         let display_ptr = wl_display.load(std::sync::atomic::Ordering::SeqCst);
-        let surface_ptr = wl_surface.load(std::sync::atomic::Ordering::SeqCst);
-        if !display_ptr.is_null() && !surface_ptr.is_null() {
-            unmap_wayland_surface(display_ptr, surface_ptr);
+        if !display_ptr.is_null() {
+            flush_wayland_display(display_ptr);
         }
     }
 
@@ -1314,11 +1463,10 @@ fn unmap_wayland_surface(display: *mut std::ffi::c_void, surface: *mut std::ffi:
     }
     const WL_SURFACE_ATTACH: u32 = 1;
     const WL_SURFACE_COMMIT: u32 = 6;
-    // SAFETY: `surface` and `display` belong to the live thread-local winit
-    // Wayland EventLoop. `winit`'s `Window::drop` only sets `closed = true`
-    // and defers `wl_surface.destroy` until the next `EventLoop` tick.
-    // Attaching a NULL buffer + committing unmaps the `xdg_toplevel` per
-    // xdg-shell §4.2 so compositors (e.g. Niri) remove the window immediately.
+    // SAFETY: Called inside `eframe::App::on_exit` while `surface` and
+    // `display` are still live. Attaching a NULL buffer + committing unmaps
+    // the `xdg_toplevel` per xdg-shell §4.2 so compositors (e.g. Niri) remove
+    // the window immediately.
     unsafe {
         wl_proxy_marshal(
             surface,
@@ -1328,6 +1476,18 @@ fn unmap_wayland_surface(display: *mut std::ffi::c_void, surface: *mut std::ffi:
             0i32,
         );
         wl_proxy_marshal(surface, WL_SURFACE_COMMIT);
+        let _ = wl_display_roundtrip(display);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn flush_wayland_display(display: *mut std::ffi::c_void) {
+    #[link(name = "wayland-client")]
+    extern "C" {
+        fn wl_display_roundtrip(display: *mut std::ffi::c_void) -> std::ffi::c_int;
+    }
+    // SAFETY: `display` belongs to the live thread-local winit Wayland EventLoop.
+    unsafe {
         let _ = wl_display_roundtrip(display);
     }
 }

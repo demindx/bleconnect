@@ -3,6 +3,7 @@ package org.bleconnect.app.data
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
+import java.io.Closeable
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -62,7 +63,7 @@ class ContentUriFileSource(
     private val uri: Uri,
     override val name: String,
     override val size: Long,
-) : FileSource {
+) : FileSource, Closeable {
     private var stream: java.io.InputStream? = null
 
     override suspend fun readChunk(chunkSize: Int): ByteArray? = try {
@@ -91,6 +92,10 @@ class ContentUriFileSource(
             return null
         }
         return buffer.copyOf(read)
+    }
+
+    override fun close() {
+        closeQuietly()
     }
 
     private fun closeQuietly() {

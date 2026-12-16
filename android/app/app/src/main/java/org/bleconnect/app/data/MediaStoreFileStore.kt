@@ -104,6 +104,9 @@ class MediaStoreFileStore(private val context: Context) : FileSinkFactory {
                 abortInternal()
                 throw IOException("received size does not match the offer")
             }
+            if (stream == null && size == 0L) {
+                resolver.openOutputStream(uri, "w")?.use { /* materialize 0-byte file */ }
+            }
             stream?.flush()
             stream?.close()
             stream = null

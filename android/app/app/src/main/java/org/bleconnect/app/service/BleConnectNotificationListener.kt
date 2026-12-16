@@ -2,9 +2,9 @@ package org.bleconnect.app.service
 
 import android.app.Notification
 import android.content.Context
-import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import androidx.core.app.NotificationManagerCompat
 import org.bleconnect.app.BleConnectApp
 
 /**
@@ -79,6 +79,7 @@ class BleConnectNotificationListener : NotificationListenerService() {
         val pkg = sbn.packageName ?: return
         if (pkg == packageName || sbn.isOngoing) return
         val app = application as? BleConnectApp ?: return
+        if (pkg in app.graph.appState.mutedNotificationPackages.value) return
         app.graph.session.sendNotificationRemoved(sbn.key)
     }
 
@@ -92,12 +93,8 @@ class BleConnectNotificationListener : NotificationListenerService() {
     }
 
     companion object {
-        fun hasNotificationAccess(context: Context): Boolean {
-            val enabled = Settings.Secure.getString(
-                context.contentResolver,
-                "enabled_notification_listeners",
-            ) ?: return false
-            return enabled.contains(context.packageName)
-        }
+        fun hasNotificationAccess(context: Context): Boolean =
+            NotificationManagerCompat.getEnabledListenerPackages(context)
+                .contains(context.packageName)
     }
 }

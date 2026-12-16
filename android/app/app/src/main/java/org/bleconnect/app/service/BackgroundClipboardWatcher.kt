@@ -12,9 +12,11 @@ import androidx.core.content.ContextCompat
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -49,8 +51,14 @@ class BackgroundClipboardWatcher(
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lastTriggerMs = AtomicLong(0L)
+    private val permissionWake = Channel<Unit>(Channel.CONFLATED)
     private var logcatJob: Job? = null
+
+    @Volatile
     private var logcatProcess: Process? = null
+
+    @Volatile
+    private var stopped = false
     private var registered = false
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
@@ -61,32 +69,43 @@ class BackgroundClipboardWatcher(
     }
 
     fun start() {
+        stopped = false
         mainHandler.post {
-            if (!registered) {
+            if (!registered && !stopped) {
                 val cm = context.getSystemService(ClipboardManager::class.java)
                 cm?.addPrimaryClipChangedListener(clipListener)
                 registered = true
             }
         }
 
-        if (logcatJob?.isActive == true) return
+        if (logcatJob?.isActive == true) {
+            recheckPermissions()
+            return
+        }
         logcatJob = scope.launch(Dispatchers.IO) {
-            while (isActive) {
+            while (isActive && !stopped) {
                 if (!hasReadLogs(context) || !Settings.canDrawOverlays(context)) {
-                    delay(5_000L)
+                    permissionWake.receive()
                     continue
                 }
                 graph.appState.log(TAG, "starting seamless clipboard logcat watcher")
                 runLogcatLoop()
-                delay(2_000L)
+                if (!stopped) delay(2_000L)
             }
         }
     }
 
+    /** Wake the watcher after permissions may have been granted (e.g. on app resume). */
+    fun recheckPermissions() {
+        permissionWake.trySend(Unit)
+    }
+
     fun stop() {
+        stopped = true
+        permissionWake.close()
         logcatJob?.cancel()
         logcatJob = null
-        runCatching { logcatProcess?.destroy() }
+        runCatching { logcatProcess?.destroyForcibly() }
         logcatProcess = null
         mainHandler.post {
             if (registered) {
@@ -101,22 +120,30 @@ class BackgroundClipboardWatcher(
         val pkg = context.packageName
         var process: Process? = null
         try {
-            process = Runtime.getRuntime().exec(
-                arrayOf("logcat", "-b", "system", "-T", "1", "-s", "ClipboardService:E"),
-            )
+            process = ProcessBuilder(
+                "logcat", "-b", "system", "-T", "1", "-s", "ClipboardService:E",
+            ).redirectErrorStream(true).start()
             logcatProcess = process
+            if (stopped) {
+                process.destroyForcibly()
+                return
+            }
             BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
-                while (true) {
+                while (!stopped) {
                     val line = reader.readLine() ?: break
                     if (isClipboardDeniedLogLine(line, pkg)) {
                         onBackgroundClipDetected()
                     }
                 }
             }
+        } catch (err: CancellationException) {
+            throw err
         } catch (err: Exception) {
-            graph.appState.log(TAG, "logcat watcher stopped: ${err.message ?: err.javaClass.simpleName}")
+            if (!stopped) {
+                graph.appState.log(TAG, "logcat watcher stopped: ${err.message ?: err.javaClass.simpleName}")
+            }
         } finally {
-            runCatching { process?.destroy() }
+            runCatching { process?.destroyForcibly() }
             if (logcatProcess === process) logcatProcess = null
         }
     }

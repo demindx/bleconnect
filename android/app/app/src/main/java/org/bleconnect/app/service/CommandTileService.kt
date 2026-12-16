@@ -6,12 +6,33 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import org.bleconnect.app.BleConnectApp
 import org.bleconnect.app.R
 import org.bleconnect.app.state.ConnectionStatus
 import org.bleconnect.app.state.RemoteCommand
+
+private const val TILE_PREFS = "bleconnect_prefs"
+private const val KEY_TILE_SLOT_PREFIX = "qs_tile_slot_"
+
+/**
+ * Resolves which PC command backs a Quick Settings tile slot.
+ * If the slot is pinned to a specific [pinnedCommandId], only that command ID
+ * matches (preventing a deleted/reordered command from silently triggering a
+ * different PC shell command). Falls back to positional index when unpinned.
+ */
+internal fun resolveSlotCommand(
+    slotIndex: Int,
+    pinnedCommandId: String?,
+    commands: List<RemoteCommand>,
+): RemoteCommand? = if (!pinnedCommandId.isNullOrBlank()) {
+    commands.firstOrNull { it.id == pinnedCommandId }
+} else {
+    commands.getOrNull(slotIndex)
+}
 
 /**
  * Pattern: Fixed-Slot Quick Settings Tile Pool (`TileService`)
@@ -26,10 +47,26 @@ import org.bleconnect.app.state.RemoteCommand
  *      tap instead of one-tap execution directly from the notification shade).
  */
 abstract class BaseCommandTileService(private val slotIndex: Int) : TileService() {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var clearSubtitleTask: Runnable? = null
 
     override fun onTileAdded() {
         super.onTileAdded()
+        val graph = (application as? BleConnectApp)?.graph
+        if (CommandTileHelper.getPinnedCommandId(this, slotIndex) == null) {
+            val fallback = graph?.appState?.remoteCommands?.value?.getOrNull(slotIndex)
+            if (fallback != null) {
+                CommandTileHelper.pinCommandId(this, slotIndex, fallback.id)
+            }
+        }
         syncTileState()
+    }
+
+    override fun onTileRemoved() {
+        clearSubtitleTask?.let { mainHandler.removeCallbacks(it) }
+        clearSubtitleTask = null
+        CommandTileHelper.clearPinnedCommandId(this, slotIndex)
+        super.onTileRemoved()
     }
 
     override fun onStartListening() {
@@ -37,24 +74,45 @@ abstract class BaseCommandTileService(private val slotIndex: Int) : TileService(
         syncTileState()
     }
 
+    override fun onStopListening() {
+        clearSubtitleTask?.let { mainHandler.removeCallbacks(it) }
+        clearSubtitleTask = null
+        super.onStopListening()
+    }
+
     override fun onClick() {
         super.onClick()
         val graph = (application as? BleConnectApp)?.graph ?: return
-        val cmd = graph.appState.remoteCommands.value.getOrNull(slotIndex) ?: return
+        val cmd = resolveCurrentCommand(graph.appState.remoteCommands.value) ?: return
         val connected = graph.appState.connection.value == ConnectionStatus.CONNECTED
         if (!connected) {
             BleConnectService.start(this)
-            syncTileState(overrideSubtitle = "Connecting...")
+            showTransientSubtitle("Connecting...")
             return
         }
         val sent = graph.session.runRemoteCommand(cmd.id)
-        syncTileState(overrideSubtitle = if (sent) "Sent!" else "Failed")
+        showTransientSubtitle(if (sent) "Sent!" else "Failed")
+    }
+
+    private fun resolveCurrentCommand(commands: List<RemoteCommand>): RemoteCommand? =
+        resolveSlotCommand(
+            slotIndex = slotIndex,
+            pinnedCommandId = CommandTileHelper.getPinnedCommandId(this, slotIndex),
+            commands = commands,
+        )
+
+    private fun showTransientSubtitle(text: String) {
+        clearSubtitleTask?.let { mainHandler.removeCallbacks(it) }
+        syncTileState(overrideSubtitle = text)
+        val task = Runnable { syncTileState() }
+        clearSubtitleTask = task
+        mainHandler.postDelayed(task, 1_800L)
     }
 
     private fun syncTileState(overrideSubtitle: String? = null) {
         val tile = qsTile ?: return
         val graph = (application as? BleConnectApp)?.graph
-        val cmd = graph?.appState?.remoteCommands?.value?.getOrNull(slotIndex)
+        val cmd = graph?.appState?.remoteCommands?.value?.let { resolveCurrentCommand(it) }
         val connected = graph?.appState?.connection?.value == ConnectionStatus.CONNECTED
 
         tile.icon = Icon.createWithResource(this, R.drawable.ic_tile_command)
@@ -99,6 +157,7 @@ object CommandTileHelper {
     fun requestAddTile(context: Context, slotIndex: Int, cmd: RemoteCommand): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
         val cls = SLOT_CLASSES.getOrNull(slotIndex) ?: return false
+        pinCommandId(context, slotIndex, cmd.id)
         setSlotEnabled(context, cls, enabled = true)
         val sbm = context.getSystemService(StatusBarManager::class.java) ?: return false
         return runCatching {
@@ -112,6 +171,24 @@ object CommandTileHelper {
             }
             true
         }.getOrDefault(false)
+    }
+
+    fun getPinnedCommandId(context: Context, slotIndex: Int): String? =
+        context.getSharedPreferences(TILE_PREFS, Context.MODE_PRIVATE)
+            .getString("$KEY_TILE_SLOT_PREFIX$slotIndex", null)
+
+    fun pinCommandId(context: Context, slotIndex: Int, commandId: String) {
+        context.getSharedPreferences(TILE_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString("$KEY_TILE_SLOT_PREFIX$slotIndex", commandId)
+            .apply()
+    }
+
+    fun clearPinnedCommandId(context: Context, slotIndex: Int) {
+        context.getSharedPreferences(TILE_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove("$KEY_TILE_SLOT_PREFIX$slotIndex")
+            .apply()
     }
 
     /**

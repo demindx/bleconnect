@@ -1,5 +1,6 @@
 package org.bleconnect.app.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -11,11 +12,14 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,7 +41,7 @@ import org.bleconnect.app.state.ConnectionStatus
 
 private const val CHANNEL_ID = "bleconnect_status"
 private const val NOTIFICATION_ID = 1
-private val BACKOFF_MS = longArrayOf(1_000L, 2_000L, 4_000L, 8_000L, 15_000L)
+private val BACKOFF_MS = longArrayOf(1_000L, 2_000L, 5_000L, 10_000L, 30_000L)
 
 /**
  * Pattern: Foreground service owning the persistent RFCOMM client loop
@@ -69,23 +73,39 @@ class BleConnectService : android.app.Service() {
     override fun onCreate() {
         super.onCreate()
         val graph = (application as BleConnectApp).graph
+        if (Build.VERSION.SDK_INT >= 31 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            graph.appState.log("service", "BLUETOOTH_CONNECT missing; stopping service")
+            stopSelf()
+            return
+        }
         createNotificationChannel()
 
-        startForeground(
-            NOTIFICATION_ID,
-            buildNotification(
-                statusText(graph),
-                connected = graph.appState.connection.value == ConnectionStatus.CONNECTED,
-            ),
-            if (Build.VERSION.SDK_INT >= 29) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            } else {
-                0
-            },
-        )
+        try {
+            startForeground(
+                NOTIFICATION_ID,
+                buildNotification(
+                    statusText(graph),
+                    connected = graph.appState.connection.value == ConnectionStatus.CONNECTED,
+                ),
+                if (Build.VERSION.SDK_INT >= 29) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                } else {
+                    0
+                },
+            )
+        } catch (err: Exception) {
+            graph.appState.log("service", "startForeground failed: ${err.message ?: err.javaClass.simpleName}")
+            stopSelf()
+            return
+        }
 
         graph.appState.setServiceRunning(true)
-        clipboardWatcher = BackgroundClipboardWatcher(this, graph, serviceScope).also { it.start() }
+        clipboardWatcher = BackgroundClipboardWatcher(applicationContext, graph, serviceScope).also {
+            it.start()
+        }
 
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
@@ -101,7 +121,12 @@ class BleConnectService : android.app.Service() {
             }
         }
         batteryReceiver = receiver
-        val sticky = registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val sticky = ContextCompat.registerReceiver(
+            this,
+            receiver,
+            IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+            ContextCompat.RECEIVER_EXPORTED,
+        )
         if (sticky != null) {
             receiver.onReceive(this, sticky)
         }
@@ -109,7 +134,24 @@ class BleConnectService : android.app.Service() {
         val btReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 when (intent?.action) {
-                    BluetoothDevice.ACTION_ACL_CONNECTED -> wakeConnectLoop()
+                    BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                        val device = if (Build.VERSION.SDK_INT >= 33) {
+                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                        }
+                        val selected = graph.appState.selectedPeerAddress.value
+                        if (selected.isNullOrBlank() || device?.address.equals(selected, ignoreCase = true)) {
+                            wakeConnectLoop()
+                        }
+                    }
+                    BluetoothDevice.ACTION_BOND_STATE_CHANGED -> {
+                        val bondState = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR)
+                        if (bondState == BluetoothDevice.BOND_BONDED) {
+                            wakeConnectLoop()
+                        }
+                    }
                     BluetoothAdapter.ACTION_STATE_CHANGED -> {
                         val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
                         if (state == BluetoothAdapter.STATE_ON) {
@@ -120,12 +162,15 @@ class BleConnectService : android.app.Service() {
             }
         }
         bluetoothReceiver = btReceiver
-        registerReceiver(
+        ContextCompat.registerReceiver(
+            this,
             btReceiver,
             IntentFilter().apply {
                 addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+                addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
                 addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             },
+            ContextCompat.RECEIVER_EXPORTED,
         )
 
         peerWatchJob = serviceScope.launch {
@@ -165,13 +210,15 @@ class BleConnectService : android.app.Service() {
                 val device = findBondedDevice(targetAddress)
                 if (device == null) {
                     graph.appState.setConnection(ConnectionStatus.OFFLINE)
-                    withTimeoutOrNull(3_000L) { wakeSignal.receive() }
+                    wakeSignal.receive()
                     continue
                 }
 
                 graph.appState.setConnection(ConnectionStatus.CONNECTING)
                 val link = try {
                     RfcommLink.connect(device)
+                } catch (err: CancellationException) {
+                    throw err
                 } catch (err: Exception) {
                     graph.appState.log("rfcomm", "connect failed: ${err.message ?: err.javaClass.simpleName}")
                     graph.appState.setConnection(ConnectionStatus.OFFLINE)
@@ -203,6 +250,7 @@ class BleConnectService : android.app.Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         wakeConnectLoop()
+        clipboardWatcher?.recheckPermissions()
         return START_STICKY
     }
 
@@ -216,6 +264,7 @@ class BleConnectService : android.app.Service() {
         bluetoothReceiver = null
         clipboardWatcher?.stop()
         clipboardWatcher = null
+        graph.findPhone.stop()
         peerWatchJob?.cancel()
         connectJob?.cancel()
         notificationJob?.cancel()
@@ -283,10 +332,12 @@ class BleConnectService : android.app.Service() {
     companion object {
         fun start(context: Context) {
             val intent = Intent(context, BleConnectService::class.java)
-            if (Build.VERSION.SDK_INT >= 26) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= 26) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
             }
         }
 

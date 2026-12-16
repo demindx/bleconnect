@@ -7,7 +7,10 @@ import java.io.DataOutputStream
 import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import org.bleconnect.app.protocol.Packet
 import org.bleconnect.app.protocol.RFCOMM_SERVICE_UUID
 import org.bleconnect.app.protocol.encodePacket
@@ -48,16 +51,28 @@ class RfcommLink private constructor() : PacketLink {
                 val socket = device.createRfcommSocketToServiceRecord(
                     UUID.fromString(RFCOMM_SERVICE_UUID),
                 )
-                try {
-                    socket.connect()
-                } catch (error: IOException) {
-                    runCatching { socket.close() }
-                    throw error
-                }
-                RfcommLink().also { link ->
-                    link.socket = socket
-                    link.input = DataInputStream(socket.inputStream)
-                    link.output = DataOutputStream(socket.outputStream)
+                suspendCancellableCoroutine { cont ->
+                    cont.invokeOnCancellation {
+                        runCatching { socket.close() }
+                    }
+                    try {
+                        socket.connect()
+                        val link = RfcommLink().also {
+                            it.socket = socket
+                            it.input = DataInputStream(socket.inputStream)
+                            it.output = DataOutputStream(socket.outputStream)
+                        }
+                        if (cont.isActive) {
+                            cont.resume(link)
+                        } else {
+                            link.closeBlocking()
+                        }
+                    } catch (error: IOException) {
+                        runCatching { socket.close() }
+                        if (cont.isActive) {
+                            cont.resumeWithException(error)
+                        }
+                    }
                 }
             }
     }

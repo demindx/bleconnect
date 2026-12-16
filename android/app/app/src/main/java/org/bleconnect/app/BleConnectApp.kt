@@ -58,7 +58,7 @@ class AppGraph(context: Context) {
             ContentUriFileSource(appContext.contentResolver, uri, name, size)
         },
     )
-    val session = SessionController(appContext, appState, clipboard, findPhone, transfers)
+    val session = SessionController(appContext, appState, clipboard, findPhone, fileStore, transfers)
 }
 
 class BleConnectApp : Application() {

@@ -54,15 +54,23 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -103,7 +111,7 @@ private enum class NavDestination(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BleConnectUi(graph: AppGraph) {
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val connection by graph.appState.connection.collectAsState()
     val lastError by graph.appState.lastError.collectAsState()
     val destinations = remember { NavDestination.entries }
@@ -361,9 +369,7 @@ private fun OverviewScreen(graph: AppGraph, onOpenFiles: () -> Unit) {
         }
 
         // Active transfer summary right on Overview
-        transfer?.takeIf {
-            it.state == TransferState.SENDING || it.state == TransferState.RECEIVING
-        }?.let { tx ->
+        transfer?.takeIf { isTransferActive(it.state) }?.let { tx ->
             ActiveTransferCard(
                 tx = tx,
                 onCancel = { graph.session.cancelTransfer() },
@@ -577,9 +583,13 @@ private fun FilesScreen(graph: AppGraph) {
             val info = SafFiles.resolve(context.contentResolver, uri)
             if (info != null) {
                 graph.session.sendFile(uri, info.name, info.size)
+            } else {
+                graph.appState.setError("invalid_file")
+                graph.appState.log("files", "selected document could not be read (unsupported or virtual file)")
             }
         }
     }
+    val transferActive = transfer?.let { isTransferActive(it.state) } == true
 
     Column(
         modifier = Modifier
@@ -605,7 +615,7 @@ private fun FilesScreen(graph: AppGraph) {
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Files received from PC are saved to Downloads/BLEConnect",
+                        text = "Files received from PC are saved to Download/bleconnect",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -614,10 +624,10 @@ private fun FilesScreen(graph: AppGraph) {
             Spacer(Modifier.height(14.dp))
             Button(
                 modifier = Modifier.fillMaxWidth(),
-                enabled = connection == ConnectionStatus.CONNECTED,
+                enabled = connection == ConnectionStatus.CONNECTED && !transferActive,
                 onClick = { picker.launch(arrayOf("*/*")) },
             ) {
-                Text("Pick and send file")
+                Text(if (transferActive) "Transfer in progress..." else "Pick and send file")
             }
         }
 
@@ -646,13 +656,20 @@ private fun FilesScreen(graph: AppGraph) {
     }
 }
 
+private fun isTransferActive(state: TransferState): Boolean =
+    state == TransferState.OFFERING ||
+        state == TransferState.AWAITING_ACCEPT ||
+        state == TransferState.SENDING ||
+        state == TransferState.RECEIVING ||
+        state == TransferState.VERIFYING
+
 @Composable
 private fun ActiveTransferCard(
     tx: TransferProgress,
     onCancel: () -> Unit,
 ) {
     val ext = LocalExtendedColors.current
-    val isActive = tx.state == TransferState.SENDING || tx.state == TransferState.RECEIVING
+    val isActive = isTransferActive(tx.state)
     val progress = if (tx.total > 0) (tx.transferred.toFloat() / tx.total.toFloat()).coerceIn(0f, 1f) else 0f
     val icon = if (tx.direction == TransferDirection.SEND) BleConnectIcons.Upload else BleConnectIcons.Download
     val dirLabel = if (tx.direction == TransferDirection.SEND) "Sending to PC" else "Receiving from PC"
@@ -847,16 +864,42 @@ private fun SettingsScreen(graph: AppGraph) {
     val ringing by graph.appState.findPhoneRinging.collectAsState()
     val notificationsEnabled by graph.appState.notificationsEnabled.collectAsState()
     val mutedPackages by graph.appState.mutedNotificationPackages.collectAsState()
-    var showAppFilterDialog by remember { mutableStateOf(false) }
+    var showAppFilterDialog by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val ext = LocalExtendedColors.current
     val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.US) }
+    var resumeTick by remember { mutableIntStateOf(0) }
 
-    val btGranted = context.isGranted(Manifest.permission.BLUETOOTH_CONNECT, needsRuntime = Build.VERSION.SDK_INT >= 31)
-    val notifGranted = context.isGranted(Manifest.permission.POST_NOTIFICATIONS, needsRuntime = Build.VERSION.SDK_INT >= 33)
-    val notifAccessGranted = BleConnectNotificationListener.hasNotificationAccess(context)
-    val readLogsGranted = BackgroundClipboardWatcher.hasReadLogs(context)
-    val overlayGranted = BackgroundClipboardWatcher.hasOverlay(context)
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                resumeTick++
+                if (context.isGranted(Manifest.permission.BLUETOOTH_CONNECT, needsRuntime = Build.VERSION.SDK_INT >= 31)) {
+                    BleConnectService.start(context)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val btGranted = remember(resumeTick) {
+        context.isGranted(Manifest.permission.BLUETOOTH_CONNECT, needsRuntime = Build.VERSION.SDK_INT >= 31)
+    }
+    val notifGranted = remember(resumeTick) {
+        context.isGranted(Manifest.permission.POST_NOTIFICATIONS, needsRuntime = Build.VERSION.SDK_INT >= 33)
+    }
+    val notifAccessGranted = remember(resumeTick) {
+        BleConnectNotificationListener.hasNotificationAccess(context)
+    }
+    val readLogsGranted = remember(resumeTick) {
+        BackgroundClipboardWatcher.hasReadLogs(context)
+    }
+    val overlayGranted = remember(resumeTick) {
+        BackgroundClipboardWatcher.hasOverlay(context)
+    }
+    val recentEntries = remember(entries) { entries.asReversed().take(60) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1054,7 +1097,10 @@ private fun SettingsScreen(graph: AppGraph) {
                 }
             }
         } else {
-            items(entries.asReversed().take(60)) { entry ->
+            items(
+                items = recentEntries,
+                key = { entry -> "${entry.timeMs}-${entry.tag}-${entry.message.hashCode()}" },
+            ) { entry ->
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
@@ -1090,20 +1136,23 @@ private fun NotificationAppsDialog(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    var query by remember { mutableStateOf("") }
-    val apps = remember(context) {
-        val pm = context.packageManager
-        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolved = pm.queryIntentActivities(launcherIntent, 0)
-        resolved
-            .mapNotNull { info ->
-                val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
-                if (pkg == context.packageName) return@mapNotNull null
-                val label = info.loadLabel(pm)?.toString()?.trim().takeUnless { it.isNullOrEmpty() } ?: pkg
-                InstalledAppEntry(pkg, label)
-            }
-            .distinctBy { it.packageName }
-            .sortedBy { it.label.lowercase(Locale.getDefault()) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var apps by remember { mutableStateOf<List<InstalledAppEntry>>(emptyList()) }
+    LaunchedEffect(context) {
+        apps = withContext(Dispatchers.IO) {
+            val pm = context.packageManager
+            val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            val resolved = pm.queryIntentActivities(launcherIntent, 0)
+            resolved
+                .mapNotNull { info ->
+                    val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                    if (pkg == context.packageName) return@mapNotNull null
+                    val label = info.loadLabel(pm)?.toString()?.trim().takeUnless { it.isNullOrEmpty() } ?: pkg
+                    InstalledAppEntry(pkg, label)
+                }
+                .distinctBy { it.packageName }
+                .sortedBy { it.label.lowercase(Locale.getDefault()) }
+        }
     }
     val filtered = remember(apps, query) {
         val q = query.trim().lowercase(Locale.getDefault())

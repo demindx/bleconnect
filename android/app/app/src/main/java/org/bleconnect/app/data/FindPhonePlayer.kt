@@ -3,6 +3,7 @@ package org.bleconnect.app.data
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
 import android.net.Uri
@@ -49,14 +50,30 @@ class FindPhonePlayer(
     private var savedVolume: Int = -1
     private var stopTask: Runnable? = null
     private var prepared = false
+    private var audioFocusRequest: AudioFocusRequest? = null
+
+    @Volatile
+    private var ringing = false
 
     val isRinging: Boolean
-        get() = player != null
+        get() = ringing
 
     /** Start (or restart) the find-phone sound on the phone's built-in speaker. */
     fun play(durationSeconds: Double, volume: Double) {
         mainHandler.post {
             stopInternal()
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(attrs)
+                    .build()
+                audioFocusRequest = req
+                runCatching { audioManager?.requestAudioFocus(req) }
+            }
+
             val maxVolume = audioManager?.getStreamMaxVolume(AudioManager.STREAM_ALARM)
                 ?: 0
             val target = (volume.coerceIn(0.0, 1.0) * maxVolume)
@@ -78,39 +95,43 @@ class FindPhonePlayer(
 
             val durationMs = durationSeconds.coerceIn(1.0, 120.0).toLong() * 1000
             val newPlayer = MediaPlayer()
-            newPlayer.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build(),
-            )
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val speaker = audioManager
-                    ?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-                    ?.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                if (speaker != null) {
-                    newPlayer.setPreferredDevice(speaker)
+            try {
+                newPlayer.setAudioAttributes(attrs)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val speaker = audioManager
+                        ?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                        ?.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                    if (speaker != null) {
+                        newPlayer.setPreferredDevice(speaker)
+                    }
                 }
-            }
-            newPlayer.setDataSource(
-                appContext,
-                Uri.parse("android.resource://${appContext.packageName}/${R.raw.find_phone}"),
-            )
-            newPlayer.isLooping = true
-            newPlayer.setOnPreparedListener { preparedPlayer ->
-                prepared = true
-                if (player === preparedPlayer) {
-                    preparedPlayer.start()
+                newPlayer.setDataSource(
+                    appContext,
+                    Uri.parse("android.resource://${appContext.packageName}/${R.raw.find_phone}"),
+                )
+                newPlayer.isLooping = true
+                newPlayer.setOnPreparedListener { preparedPlayer ->
+                    prepared = true
+                    if (player === preparedPlayer) {
+                        preparedPlayer.start()
+                    }
                 }
+                newPlayer.setOnErrorListener { _, _, _ ->
+                    stopInternal()
+                    true
+                }
+                player = newPlayer
+                prepared = false
+                newPlayer.prepareAsync()
+            } catch (_: Exception) {
+                runCatching { newPlayer.release() }
+                player = null
+                prepared = false
+                restoreVolumeAndFocus()
+                return@post
             }
-            newPlayer.setOnErrorListener { _, _, _ ->
-                stopInternal()
-                true
-            }
-            player = newPlayer
-            prepared = false
-            newPlayer.prepareAsync()
 
+            ringing = true
             val stopRunnable = Runnable { stopInternal() }
             stopTask = stopRunnable
             mainHandler.postDelayed(stopRunnable, durationMs)
@@ -124,6 +145,8 @@ class FindPhonePlayer(
     }
 
     private fun stopInternal() {
+        val wasRinging = ringing || player != null
+        ringing = false
         stopTask?.let { mainHandler.removeCallbacks(it) }
         stopTask = null
         player?.let { current ->
@@ -137,6 +160,13 @@ class FindPhonePlayer(
             current.release()
         }
         prepared = false
+        restoreVolumeAndFocus()
+        if (wasRinging) {
+            onRingingChanged(false)
+        }
+    }
+
+    private fun restoreVolumeAndFocus() {
         val volume = savedVolume
         savedVolume = -1
         if (volume >= 0) {
@@ -146,6 +176,11 @@ class FindPhonePlayer(
                 // Nothing to restore if the policy refuses.
             }
         }
-        onRingingChanged(false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { req ->
+                audioFocusRequest = null
+                runCatching { audioManager?.abandonAudioFocusRequest(req) }
+            }
+        }
     }
 }

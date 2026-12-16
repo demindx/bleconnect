@@ -6,21 +6,28 @@ import android.content.Context
 import android.net.Uri
 import android.os.Build
 import com.google.gson.JsonArray
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import java.io.Closeable
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.bleconnect.app.data.ClipboardAdapter
 import org.bleconnect.app.data.ContentUriFileSource
 import org.bleconnect.app.data.FindPhonePlayer
-import org.bleconnect.app.data.MediaStoreFileStore
 import org.bleconnect.app.protocol.BATTERY
 import org.bleconnect.app.protocol.CLIPBOARD
 import org.bleconnect.app.protocol.COMMANDS_SYNC
@@ -36,7 +43,9 @@ import org.bleconnect.app.protocol.FILE_RESULT
 import org.bleconnect.app.protocol.MAX_CLIPBOARD_BYTES
 import org.bleconnect.app.protocol.NOTIFICATION
 import org.bleconnect.app.protocol.NOTIFICATION_REMOVED
+import org.bleconnect.app.protocol.PING
 import org.bleconnect.app.protocol.Packet
+import org.bleconnect.app.protocol.coerceErrorCode
 import org.bleconnect.app.protocol.jsonInteger
 import org.bleconnect.app.protocol.jsonString
 import org.bleconnect.app.rfcomm.RfcommLink
@@ -49,11 +58,15 @@ import org.bleconnect.app.state.ConnectionStatus
 import org.bleconnect.app.state.RemoteCommand
 import org.bleconnect.app.transfer.ClipboardSendOutcome
 import org.bleconnect.app.transfer.FileSink
+import org.bleconnect.app.transfer.FileSinkFactory
+import org.bleconnect.app.transfer.FileSource
+import org.bleconnect.app.transfer.PacketLink
 import org.bleconnect.app.transfer.TransferDirection
 import org.bleconnect.app.transfer.TransferProgress
 import org.bleconnect.app.transfer.TransferState
 import org.bleconnect.app.transfer.evaluateClipboardSend
 import org.bleconnect.app.transfer.sanitizeFileName
+import org.bleconnect.app.transfer.validateFileNameForSend
 
 private const val TAG = "session"
 private const val APP_VERSION = "0.2.0"
@@ -64,6 +77,23 @@ private const val KEY_NOTIFICATIONS_ENABLED = "notifications_enabled"
 private const val KEY_MUTED_NOTIFICATION_PACKAGES = "muted_notification_packages"
 private const val CHUNK_SIZE = 64 * 1024
 private const val MAX_FILE_SIZE = 1024L * 1024L * 1024L
+private const val HEARTBEAT_INTERVAL_MS = 30_000L
+private const val HEARTBEAT_TIMEOUT_MS = 90_000L
+
+/** Truncates [text] to at most [maxChars] UTF-16 code units without splitting a surrogate pair. */
+internal fun truncateUtf16Safe(text: String, maxChars: Int): String {
+    if (maxChars <= 0) return ""
+    if (text.length <= maxChars) return text
+    val cut = if (Character.isHighSurrogate(text[maxChars - 1])) maxChars - 1 else maxChars
+    return text.substring(0, cut)
+}
+
+internal fun jsonBoolean(element: JsonElement?): Boolean? =
+    if (element != null && element.isJsonPrimitive && element.asJsonPrimitive.isBoolean) {
+        element.asBoolean
+    } else {
+        null
+    }
 
 /**
  * Pattern: Facade over unified RFCOMM v2 link
@@ -79,14 +109,14 @@ class SessionController(
     private val appState: AppState,
     private val clipboard: ClipboardAdapter,
     private val findPhone: FindPhonePlayer,
+    private val fileStore: FileSinkFactory,
     private val transfers: TransferController,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val fileStore = MediaStoreFileStore(appContext)
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     @Volatile
-    private var activeLink: RfcommLink? = null
+    private var activeLink: PacketLink? = null
 
     @Volatile
     private var lastSent: String? = null
@@ -107,7 +137,14 @@ class SessionController(
         (System.currentTimeMillis() - lastRemoteWriteMs) < windowMs
 
     private var dispatcher = newDispatcher()
+    private val receiveMutex = Mutex()
     private var activeReceive: ActiveReceive? = null
+    private val sendInProgress = AtomicBoolean(false)
+
+    @Volatile
+    private var activeSendId: String? = null
+
+    @Volatile
     private var outgoingReplies: Channel<Packet>? = null
     private val sendCancelRequested = AtomicBoolean(false)
 
@@ -237,28 +274,80 @@ class SessionController(
         } catch (_: SecurityException) {
             device.address
         }
+        runSessionOnLink(
+            peerAddress = device.address,
+            peerName = peerName,
+            link = link,
+        )
+    }
+
+    /** Transport-agnostic session loop (unit-testable with an in-memory [PacketLink]). */
+    internal suspend fun runSessionOnLink(
+        peerAddress: String,
+        peerName: String,
+        link: PacketLink,
+        heartbeatIntervalMs: Long = HEARTBEAT_INTERVAL_MS,
+        heartbeatTimeoutMs: Long = HEARTBEAT_TIMEOUT_MS,
+    ) {
         activeLink = link
         dispatcher = newDispatcher()
         appState.clearError()
-        appState.setPeer(device.address, peerName)
+        appState.setPeer(peerAddress, peerName)
         appState.setSessionReady(false)
         appState.setConnection(ConnectionStatus.CONNECTED)
+        CommandTileHelper.refreshAllTiles(appContext)
         appState.log(TAG, "RFCOMM connected")
+
+        val lastPacketAt = AtomicLong(System.currentTimeMillis())
+        val heartbeatJob = scope.launch {
+            while (isActive && !link.isClosed) {
+                delay(heartbeatIntervalMs)
+                if (link.isClosed) break
+                val elapsed = System.currentTimeMillis() - lastPacketAt.get()
+                if (elapsed >= heartbeatTimeoutMs) {
+                    appState.log(TAG, "RFCOMM heartbeat timeout after ${elapsed}ms")
+                    closeLinkQuietly(link)
+                    break
+                }
+                val sentPing = runCatching { link.send(Packet(PING, JsonObject())) }.isSuccess
+                if (!sentPing) {
+                    closeLinkQuietly(link)
+                    break
+                }
+            }
+        }
 
         try {
             dispatcher.begin()?.let { link.send(it) }
             while (!link.isClosed) {
                 val packet = link.receive()
+                lastPacketAt.set(System.currentTimeMillis())
                 handleIncoming(link, packet)
             }
+        } catch (err: CancellationException) {
+            throw err
         } catch (err: Exception) {
             appState.log(TAG, "RFCOMM link closed: ${err.message ?: "eof"}")
         } finally {
-            abortActiveReceive()
+            heartbeatJob.cancel()
+            val aborted = abortActiveReceive()
+            if (aborted != null) {
+                appState.setTransfer(
+                    TransferProgress(
+                        aborted.transferId,
+                        aborted.name,
+                        TransferDirection.RECEIVE,
+                        aborted.received,
+                        aborted.size,
+                        TransferState.FAILED,
+                    ),
+                )
+            }
             outgoingReplies?.close()
             outgoingReplies = null
+            activeSendId = null
             activeLink = null
-            link.closeBlocking()
+            closeLinkQuietly(link)
             appState.setSessionReady(false)
             appState.setPeer(null, null)
             appState.setConnection(ConnectionStatus.OFFLINE)
@@ -266,8 +355,16 @@ class SessionController(
         }
     }
 
+    private fun closeLinkQuietly(link: PacketLink) {
+        if (link is RfcommLink) {
+            link.closeBlocking()
+        } else {
+            scope.launch { runCatching { link.close() } }
+        }
+    }
+
     fun disconnectCurrent() {
-        activeLink?.closeBlocking()
+        activeLink?.let { closeLinkQuietly(it) }
     }
 
     fun sendClipboard(
@@ -293,9 +390,10 @@ class SessionController(
         val link = activeLink ?: return ClipboardSendOutcome.NOT_CONNECTED
         scope.launch {
             try {
-                lastSent = payload
                 val body = JsonObject().apply { addProperty("text", payload) }
                 link.send(Packet(CLIPBOARD, body))
+                lastSent = payload
+                lastReceived = null
                 appState.log(TAG, "clipboard sent")
             } catch (_: Exception) {
                 appState.log(TAG, "clipboard send failed")
@@ -335,11 +433,11 @@ class SessionController(
         scope.launch {
             runCatching {
                 val body = JsonObject().apply {
-                    addProperty("id", id.take(256))
-                    addProperty("app_name", appName.take(128))
-                    addProperty("package", pkg.take(256))
-                    addProperty("title", title.take(256))
-                    addProperty("text", text.take(1024))
+                    addProperty("id", truncateUtf16Safe(id, 256))
+                    addProperty("app_name", truncateUtf16Safe(appName, 128))
+                    addProperty("package", truncateUtf16Safe(pkg, 256))
+                    addProperty("title", truncateUtf16Safe(title, 256))
+                    addProperty("text", truncateUtf16Safe(text, 1024))
                 }
                 link.send(Packet(NOTIFICATION, body))
             }
@@ -353,7 +451,7 @@ class SessionController(
         scope.launch {
             runCatching {
                 val body = JsonObject().apply {
-                    addProperty("id", id.take(256))
+                    addProperty("id", truncateUtf16Safe(id, 256))
                 }
                 link.send(Packet(NOTIFICATION_REMOVED, body))
             }
@@ -367,9 +465,18 @@ class SessionController(
     fun cancelTransfer() {
         sendCancelRequested.set(true)
         scope.launch {
-            val rx = activeReceive
+            val rx = abortActiveReceive()
             if (rx != null) {
-                abortActiveReceive()
+                appState.setTransfer(
+                    TransferProgress(
+                        rx.transferId,
+                        rx.name,
+                        TransferDirection.RECEIVE,
+                        rx.received,
+                        rx.size,
+                        TransferState.CANCELLED,
+                    ),
+                )
                 val body = JsonObject().apply { addProperty("transfer_id", rx.transferId) }
                 runCatching { activeLink?.send(Packet(FILE_CANCEL, body)) }
             }
@@ -378,23 +485,45 @@ class SessionController(
 
     /** Send a picked file over the active RFCOMM session. */
     fun sendFile(uri: Uri, name: String, size: Long) {
+        sendFileSource(ContentUriFileSource(appContext.contentResolver, uri, name, size))
+    }
+
+    internal fun sendFileSource(source: FileSource) {
         val link = activeLink
         if (link == null) {
+            (source as? Closeable)?.let { runCatching { it.close() } }
             appState.setError("closed")
             appState.log(TAG, "cannot send file: not connected")
             return
         }
-        if (size > MAX_FILE_SIZE) {
-            appState.setError("file_too_large")
+        val name = source.name
+        val size = source.size
+        if (size < 0 || size > MAX_FILE_SIZE) {
+            (source as? Closeable)?.let { runCatching { it.close() } }
+            appState.setError(if (size > MAX_FILE_SIZE) "file_too_large" else "invalid_size")
+            return
+        }
+        try {
+            validateFileNameForSend(name)
+        } catch (_: Exception) {
+            (source as? Closeable)?.let { runCatching { it.close() } }
+            appState.setError("invalid_name")
+            return
+        }
+        if (!sendInProgress.compareAndSet(false, true)) {
+            (source as? Closeable)?.let { runCatching { it.close() } }
+            appState.setError("busy")
+            appState.log(TAG, "cannot send file: another transfer is already in progress")
             return
         }
         scope.launch {
             val transferId = UUID.randomUUID().toString()
             val replies = Channel<Packet>(Channel.UNLIMITED)
+            activeSendId = transferId
             outgoingReplies = replies
             sendCancelRequested.set(false)
+            var offset = 0L
             try {
-                val source = ContentUriFileSource(appContext.contentResolver, uri, name, size)
                 val digest = MessageDigest.getInstance("SHA-256")
                 appState.setTransfer(
                     TransferProgress(transferId, name, TransferDirection.SEND, 0L, size, TransferState.OFFERING),
@@ -406,11 +535,20 @@ class SessionController(
                     addProperty("mime", "application/octet-stream")
                 }
                 link.send(Packet(FILE_OFFER, offerBody))
+                appState.setTransfer(
+                    TransferProgress(transferId, name, TransferDirection.SEND, 0L, size, TransferState.AWAITING_ACCEPT),
+                )
 
                 val reply = withTimeoutOrNull(30_000L) { replies.receive() }
                     ?: throw IllegalStateException("timeout")
+                if (reply.type == FILE_CANCEL) {
+                    appState.setTransfer(
+                        TransferProgress(transferId, name, TransferDirection.SEND, 0L, size, TransferState.CANCELLED),
+                    )
+                    return@launch
+                }
                 if (reply.type != FILE_ACCEPT) {
-                    val reason = jsonString(reply.body.get("reason")) ?: "rejected"
+                    val reason = coerceErrorCode(jsonString(reply.body.get("reason")), "rejected")
                     appState.setError(reason)
                     appState.setTransfer(
                         TransferProgress(transferId, name, TransferDirection.SEND, 0L, size, TransferState.FAILED),
@@ -418,7 +556,17 @@ class SessionController(
                     return@launch
                 }
 
-                var offset = jsonInteger(reply.body.get("offset")) ?: 0L
+                val acceptedOffset = jsonInteger(reply.body.get("offset")) ?: 0L
+                if (acceptedOffset != 0L) {
+                    val cancelBody = JsonObject().apply { addProperty("transfer_id", transferId) }
+                    runCatching { link.send(Packet(FILE_CANCEL, cancelBody)) }
+                    appState.setError("invalid_offset")
+                    appState.setTransfer(
+                        TransferProgress(transferId, name, TransferDirection.SEND, 0L, size, TransferState.FAILED),
+                    )
+                    return@launch
+                }
+
                 while (offset < size) {
                     if (sendCancelRequested.get()) {
                         val cancelBody = JsonObject().apply { addProperty("transfer_id", transferId) }
@@ -442,40 +590,70 @@ class SessionController(
                     )
                 }
 
+                if (offset != size) {
+                    val cancelBody = JsonObject().apply { addProperty("transfer_id", transferId) }
+                    runCatching { link.send(Packet(FILE_CANCEL, cancelBody)) }
+                    appState.setError("size_mismatch")
+                    appState.setTransfer(
+                        TransferProgress(transferId, name, TransferDirection.SEND, offset, size, TransferState.FAILED),
+                    )
+                    return@launch
+                }
+
                 val sha = digest.digest().joinToString("") { "%02x".format(it) }
                 val completeBody = JsonObject().apply {
                     addProperty("transfer_id", transferId)
                     addProperty("sha256", sha)
                 }
+                appState.setTransfer(
+                    TransferProgress(transferId, name, TransferDirection.SEND, size, size, TransferState.VERIFYING),
+                )
                 link.send(Packet(FILE_COMPLETE, completeBody))
 
                 val result = withTimeoutOrNull(30_000L) { replies.receive() }
-                val ok = result?.type == FILE_RESULT && result.body.get("ok")?.asBoolean == true
+                if (result?.type == FILE_CANCEL) {
+                    appState.setTransfer(
+                        TransferProgress(transferId, name, TransferDirection.SEND, size, size, TransferState.CANCELLED),
+                    )
+                    return@launch
+                }
+                val ok = result?.type == FILE_RESULT && jsonBoolean(result.body.get("ok")) == true
                 if (ok) {
                     appState.setTransfer(
                         TransferProgress(transferId, name, TransferDirection.SEND, size, size, TransferState.COMPLETED),
                     )
                     appState.log(TAG, "file sent successfully")
                 } else {
-                    val err = result?.body?.get("error")?.asString ?: "transfer_failed"
+                    val err = coerceErrorCode(jsonString(result?.body?.get("error")), "transfer_failed")
                     appState.setError(err)
                     appState.setTransfer(
                         TransferProgress(transferId, name, TransferDirection.SEND, offset, size, TransferState.FAILED),
                     )
                 }
+            } catch (err: CancellationException) {
+                appState.setTransfer(
+                    TransferProgress(transferId, name, TransferDirection.SEND, offset, size, TransferState.CANCELLED),
+                )
+                throw err
             } catch (err: Exception) {
                 appState.setError("transfer_failed")
+                appState.setTransfer(
+                    TransferProgress(transferId, name, TransferDirection.SEND, offset, size, TransferState.FAILED),
+                )
                 appState.log(TAG, "file send failed: ${err.message}")
             } finally {
+                (source as? Closeable)?.let { runCatching { it.close() } }
                 replies.close()
                 if (outgoingReplies === replies) outgoingReplies = null
+                if (activeSendId == transferId) activeSendId = null
+                sendInProgress.set(false)
             }
         }
     }
 
     // --- incoming packet dispatch -----------------------------------------
 
-    private suspend fun handleIncoming(link: RfcommLink, packet: Packet) {
+    private suspend fun handleIncoming(link: PacketLink, packet: Packet) {
         when (packet.type) {
             CLIPBOARD -> applyClipboard(packet)
             COMMANDS_SYNC -> applyCommandsSync(packet)
@@ -484,7 +662,13 @@ class SessionController(
             FILE_CHUNK -> handleFileChunk(link, packet)
             FILE_COMPLETE -> handleFileComplete(link, packet)
             FILE_CANCEL -> handleFileCancel(packet)
-            FILE_ACCEPT, FILE_REJECT, FILE_RESULT -> outgoingReplies?.trySend(packet)
+            FILE_ACCEPT, FILE_REJECT, FILE_RESULT -> {
+                val tid = jsonString(packet.body.get("transfer_id"))
+                val currentSend = activeSendId
+                if (tid != null && currentSend != null && tid == currentSend) {
+                    outgoingReplies?.trySend(packet)
+                }
+            }
             else -> dispatcher.onControl(packet)
         }
     }
@@ -496,12 +680,15 @@ class SessionController(
         if (text.toByteArray(Charsets.UTF_8).size > MAX_CLIPBOARD_BYTES) return
         clipboard.writeText(text)
         lastReceived = text
+        lastSent = null
         lastRemoteWriteMs = System.currentTimeMillis()
         appState.log(TAG, "clipboard received from PC")
     }
 
     private fun applyCommandsSync(packet: Packet) {
-        val arr = packet.body.getAsJsonArray("commands") ?: return
+        val raw = packet.body.get("commands")
+        if (raw == null || !raw.isJsonArray) return
+        val arr = raw.asJsonArray
         val list = arr.mapNotNull { el ->
             if (!el.isJsonObject) return@mapNotNull null
             val obj = el.asJsonObject
@@ -517,16 +704,17 @@ class SessionController(
 
     private fun applyCommandResult(packet: Packet) {
         val id = jsonString(packet.body.get("command_id")) ?: return
-        val ok = packet.body.get("ok")?.asBoolean == true
+        val ok = jsonBoolean(packet.body.get("ok")) == true
         val msg = jsonString(packet.body.get("message"))
             ?: if (ok) "Executed" else "Failed"
         appState.setCommandResult(CommandFeedback(id, ok, msg))
         appState.log(TAG, "command $id result: ok=$ok $msg")
     }
 
-    private suspend fun handleFileOffer(link: RfcommLink, offer: Packet) {
+    private suspend fun handleFileOffer(link: PacketLink, offer: Packet) {
         val transferId = jsonString(offer.body.get("transfer_id")) ?: return
-        if (activeReceive != null) {
+        val busy = receiveMutex.withLock { activeReceive != null }
+        if (busy) {
             sendReject(link, transferId, "busy")
             return
         }
@@ -549,7 +737,19 @@ class SessionController(
             sendReject(link, transferId, "storage_error")
             return
         }
-        activeReceive = ActiveReceive(transferId, safeName, size, expectedSha, sink)
+        val installed = receiveMutex.withLock {
+            if (activeReceive != null) {
+                false
+            } else {
+                activeReceive = ActiveReceive(transferId, safeName, size, expectedSha, sink)
+                true
+            }
+        }
+        if (!installed) {
+            runCatching { sink.abort() }
+            sendReject(link, transferId, "busy")
+            return
+        }
         val accept = JsonObject().apply {
             addProperty("transfer_id", transferId)
             addProperty("offset", 0L)
@@ -560,40 +760,84 @@ class SessionController(
         )
     }
 
-    private suspend fun handleFileChunk(link: RfcommLink, packet: Packet) {
-        val rx = activeReceive ?: return
-        val offset = jsonInteger(packet.body.get("offset"))
-        if (offset != rx.received) {
-            abortActiveReceive()
-            sendResult(link, rx.transferId, false, "invalid_offset")
-            return
+    private suspend fun handleFileChunk(link: PacketLink, packet: Packet) {
+        val tid = jsonString(packet.body.get("transfer_id")) ?: return
+        var errorCode: String? = null
+        var failedRx: ActiveReceive? = null
+        var progressUpdate: TransferProgress? = null
+
+        receiveMutex.withLock {
+            val rx = activeReceive ?: return
+            if (rx.transferId != tid) return
+            val offset = jsonInteger(packet.body.get("offset"))
+            if (offset != rx.received) {
+                activeReceive = null
+                failedRx = rx
+                errorCode = "invalid_offset"
+                return@withLock
+            }
+            if (packet.payload.isEmpty()) {
+                activeReceive = null
+                failedRx = rx
+                errorCode = "empty_chunk"
+                return@withLock
+            }
+            if (rx.received + packet.payload.size > rx.size) {
+                activeReceive = null
+                failedRx = rx
+                errorCode = "size_mismatch"
+                return@withLock
+            }
+            try {
+                rx.sink.write(packet.payload)
+                rx.digest.update(packet.payload)
+                rx.received += packet.payload.size
+                progressUpdate = TransferProgress(
+                    rx.transferId,
+                    rx.name,
+                    TransferDirection.RECEIVE,
+                    rx.received,
+                    rx.size,
+                    TransferState.RECEIVING,
+                )
+            } catch (_: Exception) {
+                activeReceive = null
+                failedRx = rx
+                errorCode = "storage_error"
+            }
         }
-        if (packet.payload.isEmpty() || rx.received + packet.payload.size > rx.size) {
-            abortActiveReceive()
-            sendResult(link, rx.transferId, false, "size_mismatch")
-            return
-        }
-        try {
-            rx.sink.write(packet.payload)
-            rx.digest.update(packet.payload)
-            rx.received += packet.payload.size
+
+        if (failedRx != null && errorCode != null) {
+            val rx = failedRx!!
+            runCatching { rx.sink.abort() }
             appState.setTransfer(
-                TransferProgress(rx.transferId, rx.name, TransferDirection.RECEIVE, rx.received, rx.size, TransferState.RECEIVING),
+                TransferProgress(rx.transferId, rx.name, TransferDirection.RECEIVE, rx.received, rx.size, TransferState.FAILED),
             )
-        } catch (_: Exception) {
-            abortActiveReceive()
-            sendResult(link, rx.transferId, false, "storage_error")
+            sendResult(link, rx.transferId, false, errorCode)
+        } else if (progressUpdate != null) {
+            appState.setTransfer(progressUpdate!!)
         }
     }
 
-    private suspend fun handleFileComplete(link: RfcommLink, packet: Packet) {
-        val rx = activeReceive ?: return
-        activeReceive = null
+    private suspend fun handleFileComplete(link: PacketLink, packet: Packet) {
+        val tid = jsonString(packet.body.get("transfer_id")) ?: return
+        val rx = receiveMutex.withLock {
+            val cur = activeReceive ?: return
+            if (cur.transferId != tid) return
+            activeReceive = null
+            cur
+        }
         if (rx.received != rx.size) {
             runCatching { rx.sink.abort() }
+            appState.setTransfer(
+                TransferProgress(rx.transferId, rx.name, TransferDirection.RECEIVE, rx.received, rx.size, TransferState.FAILED),
+            )
             sendResult(link, rx.transferId, false, "size_mismatch")
             return
         }
+        appState.setTransfer(
+            TransferProgress(rx.transferId, rx.name, TransferDirection.RECEIVE, rx.size, rx.size, TransferState.VERIFYING),
+        )
         val actualSha = rx.digest.digest().joinToString("") { "%02x".format(it) }
         val expected = jsonString(packet.body.get("sha256"))?.lowercase() ?: rx.expectedSha
         if (expected != null && expected != actualSha) {
@@ -613,30 +857,56 @@ class SessionController(
             appState.log(TAG, "file received and verified")
         } catch (_: Exception) {
             runCatching { rx.sink.abort() }
+            appState.setTransfer(
+                TransferProgress(rx.transferId, rx.name, TransferDirection.RECEIVE, rx.received, rx.size, TransferState.FAILED),
+            )
             sendResult(link, rx.transferId, false, "storage_error")
         }
     }
 
     private suspend fun handleFileCancel(packet: Packet) {
-        val rx = activeReceive
-        if (rx != null) {
-            abortActiveReceive()
+        val tid = jsonString(packet.body.get("transfer_id"))
+        val aborted = receiveMutex.withLock {
+            val rx = activeReceive
+            if (rx != null && (tid == null || rx.transferId == tid)) {
+                activeReceive = null
+                rx
+            } else {
+                null
+            }
+        }
+        if (aborted != null) {
+            runCatching { aborted.sink.abort() }
             appState.setTransfer(
-                TransferProgress(rx.transferId, rx.name, TransferDirection.RECEIVE, rx.received, rx.size, TransferState.CANCELLED),
+                TransferProgress(
+                    aborted.transferId,
+                    aborted.name,
+                    TransferDirection.RECEIVE,
+                    aborted.received,
+                    aborted.size,
+                    TransferState.CANCELLED,
+                ),
             )
         }
-        outgoingReplies?.trySend(packet)
+        val currentSend = activeSendId
+        if (currentSend != null && (tid == null || tid == currentSend)) {
+            outgoingReplies?.trySend(packet)
+        }
     }
 
-    private suspend fun abortActiveReceive() {
-        val rx = activeReceive
-        activeReceive = null
+    private suspend fun abortActiveReceive(): ActiveReceive? {
+        val rx = receiveMutex.withLock {
+            val cur = activeReceive
+            activeReceive = null
+            cur
+        }
         if (rx != null) {
             runCatching { rx.sink.abort() }
         }
+        return rx
     }
 
-    private suspend fun sendReject(link: RfcommLink, transferId: String, reason: String) {
+    private suspend fun sendReject(link: PacketLink, transferId: String, reason: String) {
         val body = JsonObject().apply {
             addProperty("transfer_id", transferId)
             addProperty("reason", reason)
@@ -644,7 +914,7 @@ class SessionController(
         link.send(Packet(FILE_REJECT, body))
     }
 
-    private suspend fun sendResult(link: RfcommLink, transferId: String, ok: Boolean, error: String?) {
+    private suspend fun sendResult(link: PacketLink, transferId: String, ok: Boolean, error: String?) {
         val body = JsonObject().apply {
             addProperty("transfer_id", transferId)
             addProperty("ok", ok)
@@ -656,7 +926,7 @@ class SessionController(
     private fun newDispatcher(): ControlDispatcher =
         ControlDispatcher(
             appVersion = APP_VERSION,
-            deviceName = Build.MODEL,
+            deviceName = Build.MODEL ?: "Android",
             effects = object : ControlDispatcher.Effects {
                 override fun sendControl(packet: Packet) {
                     val link = activeLink ?: return
@@ -665,12 +935,13 @@ class SessionController(
 
                 override fun closeLink(errorCode: String) {
                     appState.setError(errorCode)
-                    activeLink?.closeBlocking()
+                    activeLink?.let { closeLinkQuietly(it) }
                 }
 
                 override fun sessionReady() {
                     appState.setSessionReady(true)
                     sendBatteryIfKnown()
+                    CommandTileHelper.refreshAllTiles(appContext)
                 }
 
                 override fun peerError(code: String) {

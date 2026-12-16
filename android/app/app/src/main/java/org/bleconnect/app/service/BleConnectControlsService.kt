@@ -13,7 +13,7 @@ import android.service.controls.templates.StatelessTemplate
 import androidx.annotation.RequiresApi
 import java.util.concurrent.Flow
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.function.Consumer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,10 +64,12 @@ class BleConnectControlsService : ControlsProviderService() {
             var job: Job? = null
             val cancelled = AtomicBoolean(false)
             val started = AtomicBoolean(false)
+            val demand = AtomicLong(0L)
 
             subscriber.onSubscribe(object : Flow.Subscription {
                 override fun request(n: Long) {
-                    if (cancelled.get() || n <= 0) return
+                    if (cancelled.get() || n <= 0L) return
+                    addDemandCapped(demand, n)
                     if (!started.compareAndSet(false, true)) return
                     job = serviceScope.launch {
                         combine(
@@ -83,6 +85,7 @@ class BleConnectControlsService : ControlsProviderService() {
                             val byId = commands.associateBy { it.id }
                             for (id in requestedIds) {
                                 if (cancelled.get()) break
+                                if (!consumeOneDemand(demand)) break
                                 val cmd = byId[id]
                                 val control = if (cmd != null) {
                                     Control.StatefulBuilder(cmd.id, appPendingIntent(this@BleConnectControlsService, cmd.id))
@@ -137,32 +140,54 @@ class BleConnectControlsService : ControlsProviderService() {
 
     /**
      * Reactive Streams compliant finite publisher that honors `request(n)` counts
-     * strictly (required by Samsung SmartThings / Android Device Controls).
+     * strictly with serialized, re-entrancy-safe emission (required by Samsung
+     * SmartThings / Android Device Controls).
      */
-    private class PagedPublisher(
-        private val items: List<Control>,
-    ) : Flow.Publisher<Control> {
-        override fun subscribe(subscriber: Flow.Subscriber<in Control>) {
+    internal class PagedPublisher<T>(
+        private val items: List<T>,
+    ) : Flow.Publisher<T> {
+        override fun subscribe(subscriber: Flow.Subscriber<in T>) {
             subscriber.onSubscribe(object : Flow.Subscription {
-                private val index = AtomicInteger(0)
+                private val demand = AtomicLong(0L)
+                private val draining = AtomicBoolean(false)
                 private val finished = AtomicBoolean(false)
+                private var index = 0
 
                 override fun request(n: Long) {
-                    if (finished.get() || n <= 0L) return
-                    var remaining = n
-                    while (remaining > 0L) {
-                        val i = index.getAndIncrement()
-                        if (i >= items.size) {
-                            if (finished.compareAndSet(false, true)) {
-                                subscriber.onComplete()
-                            }
-                            return
+                    if (finished.get()) return
+                    if (n <= 0L) {
+                        if (finished.compareAndSet(false, true)) {
+                            subscriber.onError(IllegalArgumentException("request(n) must be positive"))
                         }
-                        subscriber.onNext(items[i])
-                        remaining--
+                        return
                     }
-                    if (index.get() >= items.size && finished.compareAndSet(false, true)) {
-                        subscriber.onComplete()
+                    addDemandCapped(demand, n)
+                    drain()
+                }
+
+                private fun drain() {
+                    if (!draining.compareAndSet(false, true)) return
+                    try {
+                        while (!finished.get()) {
+                            if (index >= items.size) {
+                                if (finished.compareAndSet(false, true)) {
+                                    subscriber.onComplete()
+                                }
+                                return
+                            }
+                            if (!consumeOneDemand(demand)) return
+                            val item = items[index++]
+                            subscriber.onNext(item)
+                            if (index >= items.size && finished.compareAndSet(false, true)) {
+                                subscriber.onComplete()
+                                return
+                            }
+                        }
+                    } finally {
+                        draining.set(false)
+                        if (!finished.get() && (demand.get() > 0L || index >= items.size)) {
+                            drain()
+                        }
                     }
                 }
 
@@ -174,6 +199,22 @@ class BleConnectControlsService : ControlsProviderService() {
     }
 
     companion object {
+        private fun addDemandCapped(demand: AtomicLong, n: Long) {
+            while (true) {
+                val cur = demand.get()
+                val next = if (Long.MAX_VALUE - cur <= n) Long.MAX_VALUE else cur + n
+                if (demand.compareAndSet(cur, next)) return
+            }
+        }
+
+        private fun consumeOneDemand(demand: AtomicLong): Boolean {
+            while (true) {
+                val cur = demand.get()
+                if (cur <= 0L) return false
+                if (cur == Long.MAX_VALUE) return true
+                if (demand.compareAndSet(cur, cur - 1L)) return true
+            }
+        }
         private fun appPendingIntent(context: Context, controlId: String): PendingIntent =
             PendingIntent.getActivity(
                 context,

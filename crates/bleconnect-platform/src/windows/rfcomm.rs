@@ -1,7 +1,7 @@
 //! Windows Bluetooth Classic RFCOMM v2 server over Win32 Winsock2 (`AF_BTH`).
 //!
 //! Pattern: Adapter (Win32 Winsock2 Bluetooth + SDP `WSASetServiceW`)
-//! Where: crates/bleconnect-windows/src/rfcomm.rs
+//! Where: crates/bleconnect-platform/src/windows/rfcomm.rs
 //! Why: Unpackaged Win32 `.exe` apps can register an RFCOMM SDP service record
 //!      and accept Android client connections directly through Winsock2 without
 //!      requiring MSIX/UWP package identity or WinRT apartment boilerplate.
@@ -9,7 +9,7 @@
 //!      and can fail with `E_ACCESSDENIED` in unpackaged desktop binaries).
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use bleconnect_core::ports::{PacketLink, PeerInfo, PortError, RfcommAcceptor};
@@ -21,9 +21,9 @@ use tracing::{debug, info};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Devices::Bluetooth::{AF_BTH, BTHPROTO_RFCOMM, SOCKADDR_BTH};
 use windows_sys::Win32::Networking::WinSock::{
-    accept, bind, closesocket, getsockname, listen, recv, send, socket, WSAGetLastError,
-    WSASetServiceW, WSAStartup, CSADDR_INFO, INVALID_SOCKET, RNRSERVICE_REGISTER, SOCKADDR, SOCKET,
-    SOCKET_ADDRESS, SOCKET_ERROR, SOCK_STREAM, WSADATA, WSAQUERYSETW,
+    accept, bind, closesocket, getsockname, listen, recv, send, shutdown, socket, WSAGetLastError,
+    WSASetServiceW, WSAStartup, CSADDR_INFO, INVALID_SOCKET, RNRSERVICE_REGISTER, SD_BOTH,
+    SOCKADDR, SOCKET, SOCKET_ADDRESS, SOCKET_ERROR, SOCK_STREAM, WSADATA, WSAQUERYSETW,
 };
 
 const BT_PORT_ANY: u32 = u32::MAX;
@@ -54,15 +54,24 @@ impl Drop for ListeningSocket {
     }
 }
 
-fn open_rfcomm_listener() -> Result<ListeningSocket, PortError> {
-    unsafe {
+static WSA_INIT: OnceLock<Result<(), i32>> = OnceLock::new();
+
+fn ensure_wsa_started() -> Result<(), PortError> {
+    let res = WSA_INIT.get_or_init(|| unsafe {
         let mut wsa: WSADATA = std::mem::zeroed();
         let rc = WSAStartup(0x0202, &mut wsa);
-        if rc != 0 {
-            return Err(PortError::Unavailable(format!(
-                "WSAStartup failed with code {rc}"
-            )));
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(rc)
         }
+    });
+    res.map_err(|rc| PortError::Unavailable(format!("WSAStartup failed with code {rc}")))
+}
+
+fn open_rfcomm_listener() -> Result<ListeningSocket, PortError> {
+    ensure_wsa_started()?;
+    unsafe {
 
         let sock = socket(AF_BTH as i32, SOCK_STREAM as i32, BTHPROTO_RFCOMM as i32);
         if sock == INVALID_SOCKET {
@@ -182,7 +191,7 @@ impl RfcommAcceptor for WindowsRfcommServer {
         let listener = self.ensure_listener().await?;
         let sock_raw = listener.sock;
 
-        let (client_sock, peer_addr) = tokio::task::spawn_blocking(move || unsafe {
+        let accept_res = tokio::task::spawn_blocking(move || unsafe {
             let mut remote: SOCKADDR_BTH = std::mem::zeroed();
             let mut remote_len = std::mem::size_of::<SOCKADDR_BTH>() as i32;
             let client = accept(
@@ -200,7 +209,16 @@ impl RfcommAcceptor for WindowsRfcommServer {
             Ok((client, format_bt_addr(bt_addr)))
         })
         .await
-        .map_err(|e| PortError::Connection(e.to_string()))??;
+        .map_err(|e| PortError::Connection(e.to_string()))?;
+
+        let (client_sock, peer_addr) = match accept_res {
+            Ok(pair) => pair,
+            Err(err) => {
+                // Reset the listener so the next retry re-binds after a Bluetooth reset.
+                *self.listener.lock().await = None;
+                return Err(err);
+            }
+        };
 
         debug!("accepted Windows RFCOMM peer {peer_addr}");
         Ok((
@@ -220,9 +238,12 @@ struct OwnedSocket {
 
 impl OwnedSocket {
     fn close(&self) {
+        // Shut down I/O without closing the handle yet so in-flight `recv`/`send`
+        // threads unblock cleanly without risking Win32 handle-reuse races; the
+        // final `closesocket` happens exclusively in `Drop`.
         if !self.closed.swap(true, Ordering::SeqCst) && self.sock != INVALID_SOCKET {
             unsafe {
-                closesocket(self.sock);
+                shutdown(self.sock, SD_BOTH);
             }
         }
     }
@@ -231,6 +252,11 @@ impl OwnedSocket {
 impl Drop for OwnedSocket {
     fn drop(&mut self) {
         self.close();
+        if self.sock != INVALID_SOCKET {
+            unsafe {
+                closesocket(self.sock);
+            }
+        }
     }
 }
 

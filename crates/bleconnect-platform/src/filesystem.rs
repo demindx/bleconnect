@@ -12,6 +12,7 @@ use tokio::sync::Mutex;
 
 pub struct LocalFileSource {
     path: PathBuf,
+    file: Mutex<File>,
     name: String,
     size: u64,
     mime: String,
@@ -28,8 +29,10 @@ impl LocalFileSource {
             .and_then(|s| s.to_str())
             .ok_or_else(|| PortError::Storage("invalid file name".into()))?
             .to_string();
+        let file = File::open(&path).await?;
         Ok(Self {
             path,
+            file: Mutex::new(file),
             name,
             size: meta.len(),
             mime: "application/octet-stream".to_string(),
@@ -66,7 +69,7 @@ impl FileSource for LocalFileSource {
     }
 
     async fn read_chunk(&self, offset: u64, length: usize) -> Result<Vec<u8>, PortError> {
-        let mut file = File::open(&self.path).await?;
+        let mut file = self.file.lock().await;
         file.seek(std::io::SeekFrom::Start(offset)).await?;
         let mut buf = vec![0u8; length];
         let n = file.read(&mut buf).await?;
@@ -97,7 +100,12 @@ impl LocalFileSinkFactory {
 #[async_trait]
 impl FileSinkFactory for LocalFileSinkFactory {
     async fn open(&self, name: &str, size: u64) -> Result<Box<dyn FileSink>, PortError> {
-        let safe = sanitize_file_name(name).map_err(PortError::Storage)?;
+        #[allow(unused_mut)]
+        let mut safe = sanitize_file_name(name).map_err(PortError::Storage)?;
+        #[cfg(target_os = "windows")]
+        {
+            safe = sanitize_windows_file_name(&safe);
+        }
         tokio::fs::create_dir_all(&self.download_dir).await?;
         let unique = unique_file_name(&self.download_dir, &safe)?;
         let destination = self.download_dir.join(&unique);
@@ -169,5 +177,48 @@ impl FileSink for LocalFileSink {
         guard.file.take();
         let _ = tokio::fs::remove_file(&self.temp_path).await;
         Ok(())
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn sanitize_windows_file_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '|' | '?' | '*' => '_',
+            _ => c,
+        })
+        .collect();
+    let stem = cleaned.split('.').next().unwrap_or("");
+    let upper = stem.to_ascii_uppercase();
+    let reserved = matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if reserved {
+        format!("_{cleaned}")
+    } else {
+        cleaned
     }
 }

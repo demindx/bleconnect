@@ -72,20 +72,28 @@ fn truncate_utf8_bytes(s: &str, max_bytes: usize) -> &str {
     &s[..end]
 }
 
-/// Find a collision-free destination filename in `root` (spec 9.6).
+/// Find a collision-free destination filename in `root` (spec 9.6),
+/// reserving room so `<candidate>.part` never exceeds `MAX_NAME_BYTES`.
 pub fn unique_file_name(root: &Path, name: &str) -> Result<String, std::io::Error> {
+    const PART_SUFFIX_LEN: usize = ".part".len();
+    let max_final_bytes = MAX_NAME_BYTES - PART_SUFFIX_LEN;
+    let base_name = truncate_name(name, max_final_bytes);
+
     let available = |candidate: &str| {
         !root.join(candidate).exists() && !root.join(format!("{candidate}.part")).exists()
     };
-    if available(name) {
-        return Ok(name.to_string());
+    if available(&base_name) {
+        return Ok(base_name);
     }
-    let (stem, suffix) = match name.rsplit_once('.') {
+    let (stem, suffix) = match base_name.rsplit_once('.') {
         Some((s, ext)) if !ext.is_empty() => (s, format!(".{ext}")),
-        _ => (name, String::new()),
+        _ => (base_name.as_str(), String::new()),
     };
     for index in 1..10_000u32 {
-        let candidate = format!("{stem} ({index}){suffix}");
+        let tag = format!(" ({index}){suffix}");
+        let stem_room = max_final_bytes.saturating_sub(tag.len());
+        let trimmed_stem = truncate_utf8_bytes(stem, stem_room);
+        let candidate = format!("{trimmed_stem}{tag}");
         if available(&candidate) {
             return Ok(candidate);
         }

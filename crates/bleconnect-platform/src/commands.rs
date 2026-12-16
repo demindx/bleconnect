@@ -70,8 +70,10 @@ impl CommandExecutorPort for ShellCommandExecutor {
         let mut proc = {
             #[cfg(target_os = "windows")]
             {
+                use std::os::windows::process::CommandExt;
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
                 let mut c = tokio::process::Command::new("cmd");
-                c.args(["/C", command]);
+                c.args(["/C", command]).creation_flags(CREATE_NO_WINDOW);
                 c
             }
             #[cfg(not(target_os = "windows"))]
@@ -81,6 +83,7 @@ impl CommandExecutorPort for ShellCommandExecutor {
                 c
             }
         };
+        proc.kill_on_drop(true);
 
         match tokio::time::timeout(COMMAND_TIMEOUT, proc.output()).await {
             Ok(Ok(output)) => {
@@ -128,6 +131,15 @@ mod tests {
         assert!(res.ok);
         assert_eq!(res.exit_code, Some(0));
         assert!(res.message.contains("bleconnect-ok"));
+    }
+
+    #[tokio::test]
+    async fn shell_executor_captures_nonzero_exit_and_stderr() {
+        let exec = ShellCommandExecutor;
+        let res = exec.execute("echo boom >&2; exit 42").await;
+        assert!(!res.ok);
+        assert_eq!(res.exit_code, Some(42));
+        assert!(res.message.contains("boom"));
     }
 
     #[test]

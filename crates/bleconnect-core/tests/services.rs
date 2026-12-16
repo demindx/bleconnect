@@ -7,12 +7,13 @@ use async_trait::async_trait;
 use bleconnect_core::clipboard_service::ClipboardService;
 use bleconnect_core::connection_manager::ConnectionManager;
 use bleconnect_core::messages::{
-    clipboard_packet, control_packet, ERROR, HELLO, HELLO_ACK, PING,
+    clipboard_packet, control_packet, file_packet, ERROR, FILE_ACCEPT, FILE_CHUNK,
+    FILE_COMPLETE, FILE_OFFER, FILE_RESULT, HELLO, HELLO_ACK, PING,
 };
 use bleconnect_core::ports::{
     AppSettings, AutostartPort, ClipboardPort, ClipboardSnapshot, ConnectionState, FileSink,
     FileSinkFactory, FileSource, PacketLink, PeerInfo, PortError, RfcommAcceptor, SettingsStore,
-    TrustedDeviceStore,
+    TransferPhase, TrustedDeviceStore,
 };
 use bleconnect_core::presentation::AppController;
 use bleconnect_core::protocol::Packet;
@@ -151,6 +152,7 @@ impl FileSink for MemorySink {
     }
 }
 
+#[derive(Default)]
 struct MemorySinkFactory {
     buf: Arc<Mutex<Vec<u8>>>,
     aborted: Arc<Mutex<bool>>,
@@ -639,4 +641,247 @@ async fn app_controller_forwards_and_dismisses_phone_notifications() {
     assert!(!ctrl.snapshot().settings.notifications_enabled);
     ctrl.handle_phone_notification(sample).await;
     assert_eq!(notif_port.shown.lock().await.len(), 2);
+}
+
+#[tokio::test]
+async fn clipboard_service_allows_a_b_a_roundtrip() {
+    let port = FakeClipboard::new();
+    let svc = ClipboardService::new(port, true);
+
+    // PC copies "A" -> sent
+    let snap_a = ClipboardSnapshot {
+        text: "A".into(),
+        sensitive: false,
+    };
+    assert_eq!(svc.prepare_outgoing(&snap_a).await.as_deref(), Some("A"));
+    // Duplicate "A" suppressed
+    assert_eq!(svc.prepare_outgoing(&snap_a).await, None);
+
+    // Phone sends "B" -> applied
+    assert!(svc.apply_incoming("B").await.unwrap());
+    // Echo of "B" back to phone suppressed
+    let snap_b = ClipboardSnapshot {
+        text: "B".into(),
+        sensitive: false,
+    };
+    assert_eq!(svc.prepare_outgoing(&snap_b).await, None);
+
+    // User copies "A" again on PC -> MUST NOT be suppressed by stale last_sent
+    assert_eq!(svc.prepare_outgoing(&snap_a).await.as_deref(), Some("A"));
+}
+
+#[tokio::test]
+async fn session_heartbeat_timeout_and_concurrent_tick_preserve_framing() {
+    let (link_a, link_b) = MemoryLink::pair();
+    let (session, mut events) = Session::new(link_a, "linux-pc", None);
+    let runner = Arc::clone(&session);
+    // Short heartbeat interval (30ms) & timeout (120ms) to verify both:
+    // 1. Ticks firing while `receive()` is awaiting do not drop/corrupt incoming packets.
+    // 2. Session closes cleanly once peer goes silent past `heartbeat_timeout`.
+    let handle = tokio::spawn(async move {
+        runner
+            .run(Duration::from_millis(30), Duration::from_millis(120))
+            .await;
+    });
+
+    // Receive initial hello from PC.
+    let hello = link_b.receive().await.unwrap();
+    assert_eq!(hello.packet_type, HELLO);
+
+    // Wait long enough for at least one heartbeat tick to fire while reader is blocked.
+    tokio::time::sleep(Duration::from_millis(45)).await;
+    link_b
+        .send(clipboard_packet("after-tick"))
+        .await
+        .unwrap();
+
+    let ev = tokio::time::timeout(Duration::from_secs(1), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(ev, SessionEvent::ClipboardReceived(t) if t == "after-tick"));
+
+    // Now go silent; heartbeat timeout should terminate `run`.
+    tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("session did not time out on silent peer")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn session_rejects_empty_chunk_and_hash_mismatch_and_ignores_wrong_transfer_id() {
+    let (link_a, link_b) = MemoryLink::pair();
+    let sink_factory = Arc::new(MemorySinkFactory::default());
+    let (session, mut events) = Session::new(link_a, "linux-pc", Some(sink_factory.clone()));
+    let runner = Arc::clone(&session);
+    let handle = tokio::spawn(async move {
+        runner
+            .run(Duration::from_secs(30), Duration::from_secs(90))
+            .await;
+    });
+
+    let _ = link_b.receive().await.unwrap(); // initial hello
+
+    // 1. Offer a 4-byte file, send a chunk with a wrong transfer_id (ignored),
+    //    then send an empty chunk -> expect FILE_RESULT error = "empty_chunk" and Failed progress.
+    let mut offer = Map::new();
+    offer.insert("transfer_id".into(), Value::String("tx-1".into()));
+    offer.insert("name".into(), Value::String("doc.txt".into()));
+    offer.insert("size".into(), Value::from(4u64));
+    link_b
+        .send(file_packet(FILE_OFFER, offer, Vec::new()).unwrap())
+        .await
+        .unwrap();
+    let accept = link_b.receive().await.unwrap();
+    assert_eq!(accept.packet_type, FILE_ACCEPT);
+
+    let mut wrong_tid = Map::new();
+    wrong_tid.insert("transfer_id".into(), Value::String("tx-other".into()));
+    wrong_tid.insert("offset".into(), Value::from(0u64));
+    link_b
+        .send(file_packet(FILE_CHUNK, wrong_tid, b"abcd".to_vec()).unwrap())
+        .await
+        .unwrap();
+
+    let mut empty_chunk = Map::new();
+    empty_chunk.insert("transfer_id".into(), Value::String("tx-1".into()));
+    empty_chunk.insert("offset".into(), Value::from(0u64));
+    link_b
+        .send(file_packet(FILE_CHUNK, empty_chunk, Vec::new()).unwrap())
+        .await
+        .unwrap();
+
+    let res = link_b.receive().await.unwrap();
+    assert_eq!(res.packet_type, FILE_RESULT);
+    assert_eq!(res.body.get("ok").and_then(Value::as_bool), Some(false));
+    assert_eq!(
+        res.body.get("error").and_then(Value::as_str),
+        Some("empty_chunk")
+    );
+
+    // 2. Offer a 4-byte file, send valid bytes, send wrong sha256 -> expect "hash_mismatch".
+    let mut offer2 = Map::new();
+    offer2.insert("transfer_id".into(), Value::String("tx-2".into()));
+    offer2.insert("name".into(), Value::String("doc2.txt".into()));
+    offer2.insert("size".into(), Value::from(4u64));
+    link_b
+        .send(file_packet(FILE_OFFER, offer2, Vec::new()).unwrap())
+        .await
+        .unwrap();
+    let accept2 = link_b.receive().await.unwrap();
+    assert_eq!(accept2.packet_type, FILE_ACCEPT);
+
+    let mut chunk2 = Map::new();
+    chunk2.insert("transfer_id".into(), Value::String("tx-2".into()));
+    chunk2.insert("offset".into(), Value::from(0u64));
+    link_b
+        .send(file_packet(FILE_CHUNK, chunk2, b"test".to_vec()).unwrap())
+        .await
+        .unwrap();
+
+    let mut complete2 = Map::new();
+    complete2.insert("transfer_id".into(), Value::String("tx-2".into()));
+    complete2.insert("sha256".into(), Value::String("0".repeat(64)));
+    link_b
+        .send(file_packet(FILE_COMPLETE, complete2, Vec::new()).unwrap())
+        .await
+        .unwrap();
+
+    let res2 = link_b.receive().await.unwrap();
+    assert_eq!(res2.packet_type, FILE_RESULT);
+    assert_eq!(res2.body.get("ok").and_then(Value::as_bool), Some(false));
+    assert_eq!(
+        res2.body.get("error").and_then(Value::as_str),
+        Some("hash_mismatch")
+    );
+
+    let _ = session.close().await;
+    let _ = handle.await;
+    let mut saw_failed = 0usize;
+    while let Ok(ev) = events.try_recv() {
+        if let SessionEvent::TransferProgress(p) = ev {
+            if p.phase == TransferPhase::Failed {
+                saw_failed += 1;
+            }
+        }
+    }
+    assert!(saw_failed >= 2, "expected Failed progress for both transfers");
+}
+
+#[test]
+fn unique_file_name_keeps_part_suffix_within_255_bytes() {
+    let dir = std::env::temp_dir().join(format!(
+        "bleconnect-unique-name-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let long_name = format!("{}.txt", "a".repeat(251));
+    assert_eq!(long_name.len(), 255);
+
+    let first = bleconnect_core::file_names::unique_file_name(&dir, &long_name).unwrap();
+    assert!(format!("{first}.part").len() <= 255);
+    std::fs::write(dir.join(&first), b"x").unwrap();
+
+    let second = bleconnect_core::file_names::unique_file_name(&dir, &long_name).unwrap();
+    assert_ne!(first, second);
+    assert!(format!("{second}.part").len() <= 255);
+    assert!(second.ends_with(".txt"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn connection_manager_rejects_untrusted_peer_without_creating_session() {
+    struct OneShotAcceptor {
+        links: Mutex<Vec<(PeerInfo, Box<dyn PacketLink>)>>,
+    }
+    #[async_trait]
+    impl RfcommAcceptor for OneShotAcceptor {
+        async fn accept(&self) -> Result<(PeerInfo, Box<dyn PacketLink>), PortError> {
+            if let Some(item) = self.links.lock().await.pop() {
+                Ok(item)
+            } else {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Err(PortError::Connection("stopped".into()))
+            }
+        }
+    }
+
+    let (link_a, _link_b) = MemoryLink::pair();
+    let acceptor = Arc::new(OneShotAcceptor {
+        links: Mutex::new(vec![(
+            PeerInfo {
+                address: "11:22:33:44:55:66".into(),
+                name: "Stranger".into(),
+            },
+            link_a,
+        )]),
+    });
+    let trusted = Arc::new(FakeTrustedStore(Mutex::new(vec![PeerInfo {
+        address: "AA:BB:CC:DD:EE:FF".into(),
+        name: "MyPhone".into(),
+    }])));
+    let manager = ConnectionManager::new(acceptor, trusted, None, "linux-pc")
+        .with_timings(Vec::new(), Duration::from_secs(30), Duration::from_secs(90));
+
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let session_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let session_called_inner = Arc::clone(&session_called);
+
+    let task = tokio::spawn(async move {
+        manager
+            .run(
+                stop_rx,
+                |_state, _peer| {},
+                move |_session, _events| {
+                    session_called_inner.store(true, std::sync::atomic::Ordering::SeqCst);
+                },
+            )
+            .await;
+    });
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let _ = stop_tx.send(true);
+    let _ = task.await;
+    assert!(!session_called.load(std::sync::atomic::Ordering::SeqCst));
 }

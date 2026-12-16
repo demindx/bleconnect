@@ -104,34 +104,60 @@ impl ClipboardPort for LinuxClipboard {
     }
 
     async fn write_text(&self, text: &str) -> Result<(), PortError> {
-        let mut child = match self.backend {
-            ClipboardBackend::Wayland => Command::new("wl-copy")
-                .args(["--type", "text/plain;charset=utf-8"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn(),
-            ClipboardBackend::Xclip => Command::new("xclip")
-                .args(["-selection", "clipboard", "-i", "-target", "UTF8_STRING"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn(),
+        match self.backend {
+            ClipboardBackend::Wayland => {
+                let mut child = Command::new("wl-copy")
+                    .args(["--type", "text/plain;charset=utf-8"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .map_err(|e| {
+                        PortError::Unavailable(format!("clipboard write spawn failed: {e}"))
+                    })?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    stdin.write_all(text.as_bytes()).await?;
+                }
+                let out = tokio::time::timeout(Duration::from_secs(3), child.wait_with_output())
+                    .await
+                    .map_err(|_| PortError::Unavailable("wl-copy timed out".into()))??;
+                if !out.status.success() {
+                    let err = String::from_utf8_lossy(&out.stderr);
+                    return Err(PortError::Unavailable(format!(
+                        "clipboard write failed: {}",
+                        err.trim()
+                    )));
+                }
+                Ok(())
+            }
+            ClipboardBackend::Xclip => {
+                // `xclip -i` forks a background selection owner that inherits stderr;
+                // piping stderr and calling `wait_with_output()` would hang forever.
+                let mut child = Command::new("xclip")
+                    .args(["-selection", "clipboard", "-i", "-target", "UTF8_STRING"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .kill_on_drop(true)
+                    .spawn()
+                    .map_err(|e| {
+                        PortError::Unavailable(format!("clipboard write spawn failed: {e}"))
+                    })?;
+                if let Some(mut stdin) = child.stdin.take() {
+                    stdin.write_all(text.as_bytes()).await?;
+                }
+                let status = tokio::time::timeout(Duration::from_secs(3), child.wait())
+                    .await
+                    .map_err(|_| PortError::Unavailable("xclip timed out".into()))??;
+                if !status.success() {
+                    return Err(PortError::Unavailable(format!(
+                        "xclip exited with status {status}"
+                    )));
+                }
+                Ok(())
+            }
         }
-        .map_err(|e| PortError::Unavailable(format!("clipboard write spawn failed: {e}")))?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(text.as_bytes()).await?;
-        }
-        let out = child.wait_with_output().await?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            return Err(PortError::Unavailable(format!(
-                "clipboard write failed: {}",
-                err.trim()
-            )));
-        }
-        Ok(())
     }
 }
 
@@ -166,7 +192,9 @@ impl ClipboardWatcher for LinuxClipboardWatcher {
                         }
                     }
                     let _ = child.kill().await;
-                    return Ok(());
+                    if tx.is_closed() {
+                        return Ok(());
+                    }
                 }
             }
         }

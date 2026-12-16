@@ -165,6 +165,21 @@ impl Session {
         hb_interval.tick().await;
         let mut ended_rx = self.ended_rx.clone();
 
+        // Dedicated reader task ensures `PacketLink::receive()` is never
+        // cancelled mid-frame when `hb_interval.tick()` or `ended_rx` fires
+        // inside `tokio::select!`.
+        let (pkt_tx, mut pkt_rx) = mpsc::channel::<Result<Packet, PortError>>(32);
+        let reader_link = Arc::clone(&self.link);
+        let reader_task = tokio::spawn(async move {
+            loop {
+                let res = reader_link.receive().await;
+                let is_err = res.is_err();
+                if pkt_tx.send(res).await.is_err() || is_err {
+                    break;
+                }
+            }
+        });
+
         loop {
             if *ended_rx.borrow() {
                 break;
@@ -175,18 +190,19 @@ impl Session {
                         break;
                     }
                 }
-                recv = self.link.receive() => {
+                recv = pkt_rx.recv() => {
                     match recv {
-                        Ok(packet) => {
+                        Some(Ok(packet)) => {
                             *last_activity.lock().await = tokio::time::Instant::now();
                             if self.handle_incoming(packet).await.is_err() {
                                 break;
                             }
                         }
-                        Err(err) => {
+                        Some(Err(err)) => {
                             debug!("session link receive ended: {err}");
                             break;
                         }
+                        None => break,
                     }
                 }
                 _ = hb_interval.tick() => {
@@ -202,8 +218,18 @@ impl Session {
                 }
             }
         }
+        reader_task.abort();
         if let Some(rx) = self.active_receive.lock().await.take() {
             let _ = rx.sink.abort().await;
+            self.emit_progress(TransferProgress {
+                transfer_id: rx.transfer_id,
+                name: rx.name,
+                direction: TransferDirection::Receive,
+                phase: TransferPhase::Failed,
+                bytes_transferred: rx.received,
+                total_bytes: rx.size,
+                error: Some("disconnected".into()),
+            });
         }
         let _ = self.close().await;
     }
@@ -309,8 +335,19 @@ impl Session {
             FILE_COMPLETE => self.handle_file_complete(packet).await?,
             FILE_CANCEL => self.handle_file_cancel(packet).await?,
             FILE_ACCEPT | FILE_REJECT | FILE_RESULT => {
-                if let Some(tx) = self.outgoing_replies_tx.lock().await.as_ref() {
-                    let _ = tx.send(packet);
+                let tid = packet.body.get("transfer_id").and_then(Value::as_str);
+                let matches_send = self
+                    .active_send_id
+                    .lock()
+                    .await
+                    .as_deref()
+                    .zip(tid)
+                    .map(|(cur, got)| cur == got)
+                    .unwrap_or(false);
+                if matches_send {
+                    if let Some(tx) = self.outgoing_replies_tx.lock().await.as_ref() {
+                        let _ = tx.send(packet);
+                    }
                 }
             }
             ERROR => {
@@ -419,62 +456,89 @@ impl Session {
     }
 
     async fn handle_file_chunk(&self, packet: Packet) -> Result<(), PortError> {
-        let mut guard = self.active_receive.lock().await;
-        let Some(rx) = guard.as_mut() else {
+        let Some(pkt_tid) = packet.body.get("transfer_id").and_then(Value::as_str) else {
             return Ok(());
         };
-        let tid = rx.transfer_id.clone();
-        let offset = packet.body.get("offset").and_then(Value::as_u64);
-        if offset != Some(rx.received) {
-            let rx = guard.take().unwrap();
+        let mut failed: Option<(ActiveReceive, &'static str)> = None;
+        let mut progress: Option<TransferProgress> = None;
+
+        {
+            let mut guard = self.active_receive.lock().await;
+            let Some(rx) = guard.as_mut() else {
+                return Ok(());
+            };
+            if rx.transfer_id != pkt_tid {
+                return Ok(());
+            }
+            let offset = packet.body.get("offset").and_then(Value::as_u64);
+            if offset != Some(rx.received) {
+                failed = Some((guard.take().unwrap(), "invalid_offset"));
+            } else if packet.payload.is_empty() {
+                failed = Some((guard.take().unwrap(), "empty_chunk"));
+            } else if rx.received + (packet.payload.len() as u64) > rx.size {
+                failed = Some((guard.take().unwrap(), "size_mismatch"));
+            } else if rx.sink.write(&packet.payload).await.is_err() {
+                failed = Some((guard.take().unwrap(), "storage_error"));
+            } else {
+                rx.hasher.update(&packet.payload);
+                rx.received += packet.payload.len() as u64;
+                progress = Some(TransferProgress {
+                    transfer_id: rx.transfer_id.clone(),
+                    name: rx.name.clone(),
+                    direction: TransferDirection::Receive,
+                    phase: TransferPhase::Receiving,
+                    bytes_transferred: rx.received,
+                    total_bytes: rx.size,
+                    error: None,
+                });
+            }
+        }
+
+        if let Some((rx, err_code)) = failed {
             let _ = rx.sink.abort().await;
-            self.send_file_result(&tid, false, Some("invalid_offset"))
+            self.send_file_result(&rx.transfer_id, false, Some(err_code))
                 .await?;
+            self.emit_progress(TransferProgress {
+                transfer_id: rx.transfer_id,
+                name: rx.name,
+                direction: TransferDirection::Receive,
+                phase: TransferPhase::Failed,
+                bytes_transferred: rx.received,
+                total_bytes: rx.size,
+                error: Some(err_code.into()),
+            });
             return Ok(());
         }
-        if packet.payload.is_empty() {
-            let rx = guard.take().unwrap();
-            let _ = rx.sink.abort().await;
-            self.send_file_result(&tid, false, Some("empty_chunk"))
-                .await?;
-            return Ok(());
+        if let Some(p) = progress {
+            self.emit_progress(p);
         }
-        if rx.received + (packet.payload.len() as u64) > rx.size {
-            let rx = guard.take().unwrap();
-            let _ = rx.sink.abort().await;
-            self.send_file_result(&tid, false, Some("size_mismatch"))
-                .await?;
-            return Ok(());
-        }
-        if rx.sink.write(&packet.payload).await.is_err() {
-            let rx = guard.take().unwrap();
-            let _ = rx.sink.abort().await;
-            self.send_file_result(&tid, false, Some("storage_error"))
-                .await?;
-            return Ok(());
-        }
-        rx.hasher.update(&packet.payload);
-        rx.received += packet.payload.len() as u64;
-        self.emit_progress(TransferProgress {
-            transfer_id: rx.transfer_id.clone(),
-            name: rx.name.clone(),
-            direction: TransferDirection::Receive,
-            phase: TransferPhase::Receiving,
-            bytes_transferred: rx.received,
-            total_bytes: rx.size,
-            error: None,
-        });
         Ok(())
     }
 
     async fn handle_file_complete(&self, packet: Packet) -> Result<(), PortError> {
-        let Some(rx) = self.active_receive.lock().await.take() else {
+        let Some(pkt_tid) = packet.body.get("transfer_id").and_then(Value::as_str) else {
             return Ok(());
+        };
+        let rx = {
+            let mut guard = self.active_receive.lock().await;
+            if guard.as_ref().map(|r| r.transfer_id.as_str()) != Some(pkt_tid) {
+                return Ok(());
+            }
+            guard.take().unwrap()
         };
         if rx.received != rx.size {
             let _ = rx.sink.abort().await;
             self.send_file_result(&rx.transfer_id, false, Some("size_mismatch"))
                 .await?;
+            self.emit_progress(TransferProgress {
+                transfer_id: rx.transfer_id,
+                name: rx.name,
+                direction: TransferDirection::Receive,
+                phase: TransferPhase::Failed,
+                bytes_transferred: rx.received,
+                total_bytes: rx.size,
+                error: Some("size_mismatch".into()),
+            });
             return Ok(());
         }
         let actual_sha = hex::encode(rx.hasher.finalize());
@@ -522,13 +586,36 @@ impl Session {
                 let _ = rx.sink.abort().await;
                 self.send_file_result(&rx.transfer_id, false, Some("storage_error"))
                     .await?;
+                self.emit_progress(TransferProgress {
+                    transfer_id: rx.transfer_id,
+                    name: rx.name,
+                    direction: TransferDirection::Receive,
+                    phase: TransferPhase::Failed,
+                    bytes_transferred: rx.received,
+                    total_bytes: rx.size,
+                    error: Some("storage_error".into()),
+                });
             }
         }
         Ok(())
     }
 
     async fn handle_file_cancel(&self, packet: Packet) -> Result<(), PortError> {
-        if let Some(rx) = self.active_receive.lock().await.take() {
+        let pkt_tid = packet.body.get("transfer_id").and_then(Value::as_str);
+        let aborted = {
+            let mut guard = self.active_receive.lock().await;
+            let matches = match (guard.as_ref(), pkt_tid) {
+                (Some(r), Some(tid)) => r.transfer_id == tid,
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            if matches {
+                guard.take()
+            } else {
+                None
+            }
+        };
+        if let Some(rx) = aborted {
             let _ = rx.sink.abort().await;
             self.emit_progress(TransferProgress {
                 transfer_id: rx.transfer_id,
@@ -540,8 +627,15 @@ impl Session {
                 error: Some("cancelled".into()),
             });
         }
-        if let Some(tx) = self.outgoing_replies_tx.lock().await.as_ref() {
-            let _ = tx.send(packet);
+        let matches_send = match (self.active_send_id.lock().await.as_deref(), pkt_tid) {
+            (Some(cur), Some(tid)) => cur == tid,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        if matches_send {
+            if let Some(tx) = self.outgoing_replies_tx.lock().await.as_ref() {
+                let _ = tx.send(packet);
+            }
         }
         Ok(())
     }
@@ -554,25 +648,36 @@ impl Session {
         }
         let transfer_id = Uuid::new_v4().to_string();
         let name = source.name().to_string();
-        let sha256 = source.sha256().await?;
 
         let (reply_tx, mut reply_rx) = mpsc::unbounded_channel();
         let (cancel_tx, cancel_rx) = watch::channel(false);
+        {
+            let mut active = self.active_send_id.lock().await;
+            if active.is_some() {
+                return Err(PortError::Connection(
+                    "busy: another file transfer is already in progress".into(),
+                ));
+            }
+            *active = Some(transfer_id.clone());
+        }
         *self.outgoing_replies_tx.lock().await = Some(reply_tx);
-        *self.active_send_id.lock().await = Some(transfer_id.clone());
         *self.cancel_send_tx.lock().await = Some(cancel_tx);
 
-        let result = self
-            .run_send_file(
-                source,
-                &transfer_id,
-                &name,
-                size,
-                &sha256,
-                &mut reply_rx,
-                cancel_rx,
-            )
-            .await;
+        let result = match source.sha256().await {
+            Ok(sha256) => {
+                self.run_send_file(
+                    source,
+                    &transfer_id,
+                    &name,
+                    size,
+                    &sha256,
+                    &mut reply_rx,
+                    cancel_rx,
+                )
+                .await
+            }
+            Err(err) => Err(err),
+        };
 
         *self.outgoing_replies_tx.lock().await = None;
         *self.active_send_id.lock().await = None;
@@ -611,10 +716,33 @@ impl Session {
             .send(file_packet(FILE_OFFER, offer_body, Vec::new())?)
             .await?;
 
-        let reply = tokio::time::timeout(Duration::from_secs(30), reply_rx.recv())
-            .await
-            .map_err(|_| PortError::Connection("file_offer timed out".into()))?
-            .ok_or_else(|| PortError::Connection("session closed".into()))?;
+        let reply = match tokio::time::timeout(Duration::from_secs(30), reply_rx.recv()).await {
+            Ok(Some(pkt)) => pkt,
+            Ok(None) => {
+                self.emit_progress(TransferProgress {
+                    transfer_id: transfer_id.to_string(),
+                    name: name.to_string(),
+                    direction: TransferDirection::Send,
+                    phase: TransferPhase::Failed,
+                    bytes_transferred: 0,
+                    total_bytes: size,
+                    error: Some("session_closed".into()),
+                });
+                return Err(PortError::Connection("session closed".into()));
+            }
+            Err(_) => {
+                self.emit_progress(TransferProgress {
+                    transfer_id: transfer_id.to_string(),
+                    name: name.to_string(),
+                    direction: TransferDirection::Send,
+                    phase: TransferPhase::Failed,
+                    bytes_transferred: 0,
+                    total_bytes: size,
+                    error: Some("timeout".into()),
+                });
+                return Err(PortError::Connection("file_offer timed out".into()));
+            }
+        };
 
         let mut offset = match reply.packet_type.as_str() {
             FILE_ACCEPT => reply.body.get("offset").and_then(Value::as_u64).unwrap_or(0),
@@ -625,10 +753,39 @@ impl Session {
                     .and_then(Value::as_str)
                     .unwrap_or("rejected")
                     .to_string();
+                self.emit_progress(TransferProgress {
+                    transfer_id: transfer_id.to_string(),
+                    name: name.to_string(),
+                    direction: TransferDirection::Send,
+                    phase: TransferPhase::Failed,
+                    bytes_transferred: 0,
+                    total_bytes: size,
+                    error: Some(reason.clone()),
+                });
                 return Err(PortError::Connection(format!("offer rejected: {reason}")));
             }
-            FILE_CANCEL => return Err(PortError::Connection("cancelled".into())),
+            FILE_CANCEL => {
+                self.emit_progress(TransferProgress {
+                    transfer_id: transfer_id.to_string(),
+                    name: name.to_string(),
+                    direction: TransferDirection::Send,
+                    phase: TransferPhase::Cancelled,
+                    bytes_transferred: 0,
+                    total_bytes: size,
+                    error: Some("cancelled".into()),
+                });
+                return Err(PortError::Connection("cancelled".into()));
+            }
             other => {
+                self.emit_progress(TransferProgress {
+                    transfer_id: transfer_id.to_string(),
+                    name: name.to_string(),
+                    direction: TransferDirection::Send,
+                    phase: TransferPhase::Failed,
+                    bytes_transferred: 0,
+                    total_bytes: size,
+                    error: Some("protocol_error".into()),
+                });
                 return Err(PortError::Connection(format!(
                     "unexpected response to file_offer: {other}"
                 )));

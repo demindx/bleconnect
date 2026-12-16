@@ -136,7 +136,11 @@ mod tests {
     #[tokio::test]
     async fn shell_executor_captures_nonzero_exit_and_stderr() {
         let exec = ShellCommandExecutor;
-        let res = exec.execute("echo boom >&2; exit 42").await;
+        #[cfg(target_os = "windows")]
+        let cmd = "echo boom 1>&2 & exit /b 42";
+        #[cfg(not(target_os = "windows"))]
+        let cmd = "echo boom >&2; exit 42";
+        let res = exec.execute(cmd).await;
         assert!(!res.ok);
         assert_eq!(res.exit_code, Some(42));
         assert!(res.message.contains("boom"));

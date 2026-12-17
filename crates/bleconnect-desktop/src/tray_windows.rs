@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use bleconnect_core::ports::ConnectionState;
 use bleconnect_core::presentation::AppController;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
@@ -56,14 +57,14 @@ pub fn spawn_windows_tray(
     focus_tx: watch::Sender<u64>,
     stop_tx: watch::Sender<bool>,
     stop_rx: watch::Receiver<bool>,
-) {
-    let _ = std::thread::Builder::new()
+) -> Option<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
         .name("bleconnect-win-tray".into())
         .spawn(move || {
             let menu = Menu::new();
             let item_open = MenuItem::new("Open BLEConnect", true, None);
-            let item_find = MenuItem::new("Find phone", true, None);
-            let item_stop_ring = MenuItem::new("Stop ring", true, None);
+            let item_find = MenuItem::new("Find phone", false, None);
+            let item_stop_ring = MenuItem::new("Stop ring", false, None);
             let item_quit = MenuItem::new("Quit", true, None);
             let _ = menu.append(&item_open);
             let _ = menu.append(&PredefinedMenuItem::separator());
@@ -86,22 +87,34 @@ pub fn spawn_windows_tray(
             };
 
             let menu_rx = MenuEvent::receiver();
+            let mut sub = controller.subscribe();
+            let mut first_sync = true;
             let mut last_tooltip = String::new();
+            let mut last_connected = false;
             while !*stop_rx.borrow() {
-                let snap = controller.snapshot();
-                let tip = match (&snap.peer, snap.peer_battery) {
-                    (Some(peer), Some(b)) if b.charging => {
-                        format!("BLEConnect ({} · {}% ⚡)", peer.name, b.level)
+                if first_sync || sub.has_changed().unwrap_or(false) {
+                    first_sync = false;
+                    let snap = sub.borrow_and_update().clone();
+                    let connected = snap.connection_state == ConnectionState::Connected;
+                    if connected != last_connected {
+                        item_find.set_enabled(connected);
+                        item_stop_ring.set_enabled(connected);
+                        last_connected = connected;
                     }
-                    (Some(peer), Some(b)) => {
-                        format!("BLEConnect ({} · {}%)", peer.name, b.level)
+                    let tip = match (&snap.peer, snap.peer_battery) {
+                        (Some(peer), Some(b)) if b.charging => {
+                            format!("BLEConnect ({} · {}% ⚡)", peer.name, b.level)
+                        }
+                        (Some(peer), Some(b)) => {
+                            format!("BLEConnect ({} · {}%)", peer.name, b.level)
+                        }
+                        (Some(peer), None) => format!("BLEConnect ({})", peer.name),
+                        (None, _) => format!("BLEConnect ({})", snap.connection_state.label()),
+                    };
+                    if tip != last_tooltip {
+                        let _ = tray.set_tooltip(Some(&tip));
+                        last_tooltip = tip;
                     }
-                    (Some(peer), None) => format!("BLEConnect ({})", peer.name),
-                    (None, _) => format!("BLEConnect ({})", snap.connection_state.label()),
-                };
-                if tip != last_tooltip {
-                    let _ = tray.set_tooltip(Some(&tip));
-                    last_tooltip = tip;
                 }
                 unsafe {
                     let mut msg: MSG = std::mem::zeroed();
@@ -117,12 +130,16 @@ pub fn spawn_windows_tray(
                     } else if ev.id == item_find.id() {
                         let ctrl = Arc::clone(&controller);
                         runtime.spawn(async move {
-                            let _ = ctrl.find_phone().await;
+                            if let Err(err) = ctrl.find_phone().await {
+                                ctrl.set_error(Some(err.to_string()));
+                            }
                         });
                     } else if ev.id == item_stop_ring.id() {
                         let ctrl = Arc::clone(&controller);
                         runtime.spawn(async move {
-                            let _ = ctrl.stop_find_phone().await;
+                            if let Err(err) = ctrl.stop_find_phone().await {
+                                ctrl.set_error(Some(err.to_string()));
+                            }
                         });
                     } else if ev.id == item_quit.id() {
                         let _ = stop_tx.send(true);
@@ -132,5 +149,6 @@ pub fn spawn_windows_tray(
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
-        });
+        })
+        .ok()
 }

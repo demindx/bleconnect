@@ -137,7 +137,9 @@ mod linux_impl {
                     activate: Box::new(|this: &mut Self| {
                         let ctrl = Arc::clone(&this.controller);
                         this.runtime.spawn(async move {
-                            let _ = ctrl.stop_find_phone().await;
+                            if let Err(err) = ctrl.stop_find_phone().await {
+                                ctrl.set_error(Some(err.to_string()));
+                            }
                         });
                     }),
                     ..Default::default()

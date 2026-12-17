@@ -16,7 +16,7 @@ use bleconnect_core::clipboard_service::ClipboardService;
 use bleconnect_core::connection_manager::ConnectionManager;
 use bleconnect_core::file_transfer_service::FileTransferService;
 use bleconnect_core::pairing_service::PairingService;
-use bleconnect_core::ports::{FileSinkFactory, PortError, TrustedDeviceStore};
+use bleconnect_core::ports::{FileSink, FileSinkFactory, FileSource, PortError, TrustedDeviceStore};
 use bleconnect_core::presentation::AppController;
 use bleconnect_core::session::SessionEvent;
 use bleconnect_platform::filesystem::{LocalFileSinkFactory, LocalFileSource};
@@ -175,7 +175,7 @@ async fn run_cli_command(cmd: Commands) -> Result<(), PortError> {
                     )));
                 }
             }
-            let (session, _events) = bleconnect_core::session::Session::new(
+            let (session, mut events) = bleconnect_core::session::Session::new(
                 link,
                 bleconnect_platform::hostname(),
                 None,
@@ -189,6 +189,29 @@ async fn run_cli_command(cmd: Commands) -> Result<(), PortError> {
                     )
                     .await;
             });
+            // Wait for the RFCOMM v2 handshake to complete before sending `file_offer`.
+            loop {
+                match events.recv().await {
+                    Some(SessionEvent::Ready { .. }) => break,
+                    Some(SessionEvent::Disconnected) | None => {
+                        let _ = run_task.await;
+                        return Err(PortError::Connection(
+                            "session disconnected before handshake completed".into(),
+                        ));
+                    }
+                    Some(SessionEvent::ErrorReceived { code, message }) => {
+                        if code == "unsupported_version" || code == "protocol_error" {
+                            let _ = session.close().await;
+                            let _ = run_task.await;
+                            return Err(PortError::Connection(format!(
+                                "handshake rejected ({code}{})",
+                                message.map(|m| format!(": {m}")).unwrap_or_default()
+                            )));
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
             let tx_id = session.send_file(&source).await?;
             let _ = session.close().await;
             let _ = run_task.await;
@@ -293,7 +316,7 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool, with_tray: b
     };
 
     #[cfg(target_os = "windows")]
-    if with_tray {
+    let windows_tray_handle = if with_tray {
         crate::tray_windows::spawn_windows_tray(
             Arc::clone(&controller),
             handle.clone(),
@@ -301,8 +324,10 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool, with_tray: b
             focus_tx.clone(),
             stop_tx.clone(),
             stop_rx.clone(),
-        );
-    }
+        )
+    } else {
+        None
+    };
 
     // Start local clipboard watcher -> send to active RFCOMM session.
     if let Some(watcher) = clip_watcher {
@@ -325,10 +350,9 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool, with_tray: b
 
     // Start persistent RFCOMM server manager loop.
     {
-        let download_dir =
-            LocalFileSinkFactory::expand_tilde(&controller.snapshot().settings.download_dir);
-        let sink_factory: Arc<dyn FileSinkFactory> =
-            Arc::new(LocalFileSinkFactory::new(download_dir));
+        let sink_factory: Arc<dyn FileSinkFactory> = Arc::new(DynamicFileSinkFactory {
+            controller: Arc::clone(&controller),
+        });
         let manager = ConnectionManager::new(
             bleconnect_platform::rfcomm_acceptor(),
             Arc::clone(&trusted_store),
@@ -355,6 +379,7 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool, with_tray: b
                         let ctrl_inner = Arc::clone(&ctrl);
                         let clip_inner = Arc::clone(&clip_svc);
                         tokio::spawn(async move {
+                            let session_ref = Arc::clone(&session);
                             ctrl_inner.attach_session(session).await;
                             while let Some(ev) = events.recv().await {
                                 match ev {
@@ -407,7 +432,7 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool, with_tray: b
                                     SessionEvent::Disconnected => break,
                                 }
                             }
-                            ctrl_inner.detach_session().await;
+                            ctrl_inner.detach_session_if(&session_ref).await;
                         });
                     },
                 )
@@ -428,6 +453,8 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool, with_tray: b
         }
     });
 
+    let desktop_fs: Arc<dyn settings_window::DesktopFileHelper> = Arc::new(DesktopFsAdapter);
+
     'ui_loop: while let Some(cmd) = rt.block_on(ui_rx.recv()) {
         match cmd {
             TrayCommand::OpenWindow => {
@@ -437,6 +464,7 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool, with_tray: b
                     handle.clone(),
                     stop_rx.clone(),
                     focus_rx.clone(),
+                    Arc::clone(&desktop_fs),
                 );
                 window_open.store(false, Ordering::SeqCst);
                 if let Err(err) = win_res {
@@ -460,5 +488,37 @@ fn run_tray_app(rt: tokio::runtime::Runtime, open_window_now: bool, with_tray: b
     #[cfg(target_os = "linux")]
     if let Some(handle) = &linux_tray_handle {
         handle.shutdown();
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(join) = windows_tray_handle {
+        let _ = join.join();
+    }
+}
+
+/// Resolves the current `download_dir` from `AppController` on every incoming
+/// file so Settings changes take effect immediately without restarting.
+struct DynamicFileSinkFactory {
+    controller: Arc<AppController>,
+}
+
+#[async_trait::async_trait]
+impl FileSinkFactory for DynamicFileSinkFactory {
+    async fn open(&self, name: &str, size: u64) -> Result<Box<dyn FileSink>, PortError> {
+        let dir =
+            LocalFileSinkFactory::expand_tilde(&self.controller.snapshot().settings.download_dir);
+        LocalFileSinkFactory::new(dir).open(name, size).await
+    }
+}
+
+struct DesktopFsAdapter;
+
+#[async_trait::async_trait]
+impl settings_window::DesktopFileHelper for DesktopFsAdapter {
+    async fn open_file_source(&self, path: PathBuf) -> Result<Box<dyn FileSource>, PortError> {
+        Ok(Box::new(LocalFileSource::open(path).await?))
+    }
+
+    fn expand_download_dir(&self, raw: &str) -> PathBuf {
+        LocalFileSinkFactory::expand_tilde(raw)
     }
 }

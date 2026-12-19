@@ -41,7 +41,7 @@ impl ClipboardService {
     /// Decide whether a local clipboard snapshot should be transmitted.
     pub async fn prepare_outgoing(&self, snapshot: &ClipboardSnapshot) -> Option<String> {
         let mut state = self.state.lock().await;
-        if !state.enabled || snapshot.sensitive || snapshot.text.is_empty() {
+        if !state.enabled || snapshot.sensitive || snapshot.text.trim().is_empty() {
             return None;
         }
         if snapshot.text.len() > MAX_CLIPBOARD_BYTES {
@@ -60,7 +60,7 @@ impl ClipboardService {
 
     /// Apply incoming clipboard text from the peer with echo suppression.
     pub async fn apply_incoming(&self, text: &str) -> Result<bool, PortError> {
-        if text.is_empty() || text.len() > MAX_CLIPBOARD_BYTES {
+        if text.trim().is_empty() || text.len() > MAX_CLIPBOARD_BYTES {
             return Ok(false);
         }
         {

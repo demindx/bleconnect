@@ -15,6 +15,14 @@ class ClipboardPolicyTest {
             ClipboardSendOutcome.NOTHING_TO_SEND,
             evaluateClipboardSend("", sensitive = false, enabled = true, connected = true),
         )
+        assertEquals(
+            ClipboardSendOutcome.NOTHING_TO_SEND,
+            evaluateClipboardSend("\n", sensitive = false, enabled = true, connected = true),
+        )
+        assertEquals(
+            ClipboardSendOutcome.NOTHING_TO_SEND,
+            evaluateClipboardSend("  \t\r\n", sensitive = false, enabled = true, connected = true),
+        )
     }
 
     @Test

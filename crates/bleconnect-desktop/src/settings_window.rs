@@ -136,7 +136,7 @@ impl BleConnectWindow {
 
     fn trigger_send_clipboard(&mut self) {
         let text = std::mem::take(&mut self.clipboard_draft);
-        if text.is_empty() {
+        if text.trim().is_empty() {
             return;
         }
         let ctrl = Arc::clone(&self.controller);
@@ -409,17 +409,12 @@ impl BleConnectWindow {
                         .margin(Margin::symmetric(12.0, 10.0))
                         .desired_width((ui.available_width() - 96.0).max(120.0)),
                 );
+                let has_text = !self.clipboard_draft.trim().is_empty();
                 let enter_pressed = edit.lost_focus()
                     && ui.input(|i| i.key_pressed(egui::Key::Enter))
                     && connected
-                    && !self.clipboard_draft.is_empty();
-                let clicked = m3_filled_button(
-                    ui,
-                    p,
-                    "Send",
-                    connected && !self.clipboard_draft.is_empty(),
-                )
-                .clicked();
+                    && has_text;
+                let clicked = m3_filled_button(ui, p, "Send", connected && has_text).clicked();
                 if enter_pressed || clicked {
                     self.trigger_send_clipboard();
                 }

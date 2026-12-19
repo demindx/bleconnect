@@ -39,7 +39,7 @@ fun evaluateClipboardSend(
     enabled: Boolean,
     connected: Boolean,
 ): ClipboardSendOutcome? {
-    if (text.isNullOrEmpty()) return ClipboardSendOutcome.NOTHING_TO_SEND
+    if (text.isNullOrBlank()) return ClipboardSendOutcome.NOTHING_TO_SEND
     if (sensitive) return ClipboardSendOutcome.SENSITIVE_SKIPPED
     if (text.toByteArray(Charsets.UTF_8).size > MAX_CLIPBOARD_BYTES) {
         return ClipboardSendOutcome.TOO_LARGE

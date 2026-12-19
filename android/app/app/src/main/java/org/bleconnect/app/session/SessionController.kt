@@ -676,7 +676,7 @@ class SessionController(
     private fun applyClipboard(packet: Packet) {
         if (!appState.clipboardEnabled.value) return
         val text = jsonString(packet.body.get("text")) ?: return
-        if (text.isEmpty() || text == lastSent || text == lastReceived) return
+        if (text.isBlank() || text == lastSent || text == lastReceived) return
         if (text.toByteArray(Charsets.UTF_8).size > MAX_CLIPBOARD_BYTES) return
         clipboard.writeText(text)
         lastReceived = text

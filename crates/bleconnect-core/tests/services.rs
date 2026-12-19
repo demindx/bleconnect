@@ -190,6 +190,22 @@ async fn clipboard_service_filters_sensitive_limits_and_echo() {
         .await
         .is_none());
 
+    assert!(svc
+        .prepare_outgoing(&ClipboardSnapshot {
+            text: "\n".into(),
+            sensitive: false,
+        })
+        .await
+        .is_none());
+    assert!(svc
+        .prepare_outgoing(&ClipboardSnapshot {
+            text: "   \t\r\n".into(),
+            sensitive: false,
+        })
+        .await
+        .is_none());
+    assert!(!svc.apply_incoming("\n").await.unwrap());
+
     let snap = ClipboardSnapshot {
         text: "hello".into(),
         sensitive: false,

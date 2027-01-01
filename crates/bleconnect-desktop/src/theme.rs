@@ -173,7 +173,7 @@ pub fn paint_glass_surface(
     _dark: bool,
 ) {
     painter.rect(
-        rect,
+        rect.shrink(0.5),
         Rounding::same(radius),
         fill,
         Stroke::new(1.0_f32, border),
@@ -518,7 +518,7 @@ pub fn glass_device_pill(
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_string(), egui::FontId::proportional(12.5), fg);
-    let desired = vec2(galley.size().x + 46.0, 34.0);
+    let desired = vec2(galley.size().x + 54.0, 34.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
     if ui.is_rect_visible(rect) {
         let fill = if response.hovered() {

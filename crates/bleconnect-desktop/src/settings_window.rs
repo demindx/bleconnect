@@ -1424,13 +1424,17 @@ impl eframe::App for BleConnectWindow {
                         .max_rect(shifted_rect)
                         .layout(*ui.layout()),
                 );
-                child_ui.set_clip_rect(clip_rect);
+                child_ui.set_clip_rect(clip_rect.expand(2.0));
                 child_ui.set_opacity(opacity);
-                egui::ScrollArea::vertical().show(&mut child_ui, |ui| match self.tab {
-                    NavTab::Home => self.render_home_bento(ui, &palette, &snap),
-                    NavTab::Files => self.render_files(ui, &palette, &snap),
-                    NavTab::Commands => self.render_commands(ui, &palette, &snap),
-                    NavTab::Settings => self.render_settings(ui, &palette, &snap),
+                egui::ScrollArea::vertical().show(&mut child_ui, |ui| {
+                    Frame::none()
+                        .inner_margin(Margin::symmetric(2.0, 2.0))
+                        .show(ui, |ui| match self.tab {
+                            NavTab::Home => self.render_home_bento(ui, &palette, &snap),
+                            NavTab::Files => self.render_files(ui, &palette, &snap),
+                            NavTab::Commands => self.render_commands(ui, &palette, &snap),
+                            NavTab::Settings => self.render_settings(ui, &palette, &snap),
+                        });
                 });
             });
 

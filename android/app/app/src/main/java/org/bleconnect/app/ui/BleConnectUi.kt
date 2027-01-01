@@ -68,9 +68,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -128,31 +125,7 @@ fun BleConnectUi(graph: AppGraph) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(ext.canvasTop, ext.canvasBottom),
-                        ),
-                    )
-                    .drawBehind {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(ext.glowPrimary, Color.Transparent),
-                                center = Offset(size.width * 0.15f, size.height * 0.08f),
-                                radius = size.width * 0.78f,
-                            ),
-                            radius = size.width * 0.78f,
-                            center = Offset(size.width * 0.15f, size.height * 0.08f),
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(ext.glowAccent, Color.Transparent),
-                                center = Offset(size.width * 0.88f, size.height * 0.72f),
-                                radius = size.width * 0.70f,
-                            ),
-                            radius = size.width * 0.70f,
-                            center = Offset(size.width * 0.88f, size.height * 0.72f),
-                        )
-                    },
+                    .background(MaterialTheme.colorScheme.surface),
             ) {
                 Column(
                     modifier = Modifier
@@ -250,18 +223,10 @@ private fun TopGlassBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 10.dp),
-        shape = RoundedCornerShape(26.dp),
-        color = ext.glassFill,
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(
-            1.dp,
-            Brush.verticalGradient(
-                listOf(
-                    if (ext.isDark) Color.White.copy(alpha = 0.28f) else ext.glassBorderStrong,
-                    if (ext.isDark) Color.White.copy(alpha = 0.06f) else ext.glassBorder,
-                ),
-            ),
-        ),
+        border = BorderStroke(1.dp, ext.glassBorder),
     ) {
         Row(
             modifier = Modifier
@@ -340,18 +305,10 @@ private fun BottomGlassDock(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 10.dp),
-        shape = RoundedCornerShape(31.dp),
-        color = ext.glassFillStrong,
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(
-            1.dp,
-            Brush.verticalGradient(
-                listOf(
-                    if (ext.isDark) Color.White.copy(alpha = 0.28f) else ext.glassBorderStrong,
-                    if (ext.isDark) Color.White.copy(alpha = 0.06f) else ext.glassBorder,
-                ),
-            ),
-        ),
+        border = BorderStroke(1.dp, ext.glassBorder),
     ) {
         Row(
             modifier = Modifier
@@ -696,9 +653,9 @@ private fun BentoTile(
     Surface(
         modifier = modifier
             .height(98.dp)
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(20.dp))
             .clickable(enabled = enabled, onClick = onClick),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(20.dp),
         color = if (enabled) fill else fill.copy(alpha = 0.5f),
         contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, border),
@@ -706,14 +663,6 @@ private fun BentoTile(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = if (ext.isDark) 0.08f else 0.35f),
-                            Color.Transparent,
-                        ),
-                    ),
-                )
                 .padding(14.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -1573,37 +1522,16 @@ private fun GlassCard(
     content: @Composable () -> Unit,
 ) {
     val ext = LocalExtendedColors.current
-    val rimBorder = if (border != null) {
-        BorderStroke(1.dp, border)
-    } else {
-        BorderStroke(
-            1.dp,
-            Brush.verticalGradient(
-                listOf(
-                    if (ext.isDark) Color.White.copy(alpha = 0.26f) else ext.glassBorderStrong,
-                    if (ext.isDark) Color.White.copy(alpha = 0.06f) else ext.glassBorder,
-                ),
-            ),
-        )
-    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(20.dp),
         color = fill ?: ext.glassFill,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = rimBorder,
+        border = BorderStroke(1.dp, border ?: ext.glassBorder),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = if (ext.isDark) 0.07f else 0.32f),
-                            Color.Transparent,
-                        ),
-                    ),
-                )
                 .padding(18.dp),
         ) {
             content()

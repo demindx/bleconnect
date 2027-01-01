@@ -260,31 +260,11 @@ impl BleConnectWindow {
                 });
             });
         let rect = inner.response.rect;
-        let shadow_color = if p.dark {
-            Color32::from_rgba_unmultiplied(0, 0, 0, 52)
-        } else {
-            Color32::from_rgba_unmultiplied(22, 38, 72, 20)
-        };
-        let inner_rim = if p.dark {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 16)
-        } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 130)
-        };
         let shapes = vec![
-            Shape::rect_filled(
-                rect.translate(vec2(0.0, 4.0)).expand(1.0),
-                Rounding::same(29.0),
-                shadow_color,
-            ),
-            Shape::rect_filled(rect, Rounding::same(28.0), p.glass_fill),
-            Shape::rect_stroke(
-                rect.shrink(1.0),
-                Rounding::same(27.0),
-                Stroke::new(1.0_f32, inner_rim),
-            ),
+            Shape::rect_filled(rect, Rounding::same(24.0), p.surface_container_low),
             Shape::rect_stroke(
                 rect,
-                Rounding::same(28.0),
+                Rounding::same(24.0),
                 Stroke::new(1.0_f32, p.glass_border),
             ),
         ];
@@ -1175,7 +1155,7 @@ impl BleConnectWindow {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(RichText::new("Dark theme").strong().size(14.0));
                     ui.label(
-                        RichText::new("Liquid Glass dark palette matching Android")
+                        RichText::new("Material Design 3 tonal palette matching Android")
                             .size(12.0)
                             .color(p.on_surface_variant),
                     );
@@ -1439,7 +1419,11 @@ impl eframe::App for BleConnectWindow {
 
                 let clip_rect = ui.available_rect_before_wrap();
                 let shifted_rect = clip_rect.translate(vec2(slide_x, 0.0));
-                let mut child_ui = ui.child_ui(shifted_rect, *ui.layout(), None);
+                let mut child_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(shifted_rect)
+                        .layout(*ui.layout()),
+                );
                 child_ui.set_clip_rect(clip_rect);
                 child_ui.set_opacity(opacity);
                 egui::ScrollArea::vertical().show(&mut child_ui, |ui| match self.tab {

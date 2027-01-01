@@ -2,16 +2,12 @@
 //! reusable widgets for pure-Rust `egui` (matching `BleConnectTheme.kt` on Android).
 
 use eframe::egui::{
-    self, pos2, vec2, Color32, Frame, Margin, Mesh, Pos2, Rect, Rounding, Sense, Shape, Stroke, Vec2,
+    self, pos2, vec2, Color32, Frame, Margin, Pos2, Rect, Rounding, Sense, Shape, Stroke, Vec2,
 };
 
 #[derive(Debug, Clone, Copy)]
 pub struct M3Palette {
     pub dark: bool,
-    pub canvas_top: Color32,
-    pub canvas_bottom: Color32,
-    pub glow_primary: Color32,
-    pub glow_accent: Color32,
     pub surface: Color32,
     pub surface_container_low: Color32,
     pub surface_container_highest: Color32,
@@ -45,36 +41,32 @@ impl M3Palette {
     pub fn dark() -> Self {
         Self {
             dark: true,
-            canvas_top: Color32::from_rgb(20, 26, 38),
-            canvas_bottom: Color32::from_rgb(10, 12, 18),
-            glow_primary: Color32::from_rgba_unmultiplied(48, 92, 170, 68),
-            glow_accent: Color32::from_rgba_unmultiplied(96, 144, 224, 42),
-            surface: Color32::from_rgb(12, 15, 22),
-            surface_container_low: Color32::from_rgb(19, 23, 33),
-            surface_container_highest: Color32::from_rgb(36, 43, 58),
-            glass_fill: Color32::from_rgba_unmultiplied(26, 34, 50, 155),
-            glass_fill_strong: Color32::from_rgba_unmultiplied(44, 56, 82, 195),
-            glass_fill_hover: Color32::from_rgba_unmultiplied(56, 72, 104, 210),
-            glass_border: Color32::from_rgba_unmultiplied(255, 255, 255, 30),
-            glass_border_strong: Color32::from_rgba_unmultiplied(255, 255, 255, 58),
-            glass_tint_blue: Color32::from_rgba_unmultiplied(30, 56, 98, 165),
-            glass_tint_blue_border: Color32::from_rgba_unmultiplied(136, 180, 252, 74),
-            glass_tint_green: Color32::from_rgba_unmultiplied(20, 68, 42, 165),
-            glass_tint_green_border: Color32::from_rgba_unmultiplied(111, 227, 150, 74),
+            surface: Color32::from_rgb(17, 19, 24),
+            surface_container_low: Color32::from_rgb(25, 28, 32),
+            surface_container_highest: Color32::from_rgb(51, 53, 58),
+            glass_fill: Color32::from_rgb(29, 32, 36),
+            glass_fill_strong: Color32::from_rgb(40, 42, 47),
+            glass_fill_hover: Color32::from_rgb(51, 53, 58),
+            glass_border: Color32::from_rgba_unmultiplied(68, 71, 78, 165),
+            glass_border_strong: Color32::from_rgb(102, 106, 116),
+            glass_tint_blue: Color32::from_rgb(33, 52, 84),
+            glass_tint_blue_border: Color32::from_rgba_unmultiplied(170, 199, 255, 76),
+            glass_tint_green: Color32::from_rgb(24, 68, 42),
+            glass_tint_green_border: Color32::from_rgba_unmultiplied(134, 218, 155, 76),
             primary: Color32::from_rgb(170, 199, 255),
-            on_primary: Color32::from_rgb(11, 26, 51),
-            primary_container: Color32::from_rgb(38, 66, 112),
-            on_primary_container: Color32::from_rgb(218, 230, 255),
-            secondary_container: Color32::from_rgb(44, 54, 74),
-            on_secondary_container: Color32::from_rgb(226, 233, 250),
-            on_surface: Color32::from_rgb(240, 243, 250),
-            on_surface_variant: Color32::from_rgb(164, 174, 194),
-            outline: Color32::from_rgb(112, 122, 142),
+            on_primary: Color32::from_rgb(10, 48, 95),
+            primary_container: Color32::from_rgb(40, 71, 119),
+            on_primary_container: Color32::from_rgb(214, 227, 255),
+            secondary_container: Color32::from_rgb(62, 71, 89),
+            on_secondary_container: Color32::from_rgb(218, 226, 249),
+            on_surface: Color32::from_rgb(226, 226, 233),
+            on_surface_variant: Color32::from_rgb(196, 198, 208),
+            outline: Color32::from_rgb(142, 144, 153),
             error: Color32::from_rgb(255, 180, 171),
-            error_container: Color32::from_rgb(104, 24, 28),
+            error_container: Color32::from_rgb(147, 0, 10),
             on_error_container: Color32::from_rgb(255, 218, 214),
-            success: Color32::from_rgb(111, 227, 150),
-            success_container: Color32::from_rgba_unmultiplied(22, 74, 44, 215),
+            success: Color32::from_rgb(134, 218, 155),
+            success_container: Color32::from_rgb(24, 82, 48),
             on_success_container: Color32::from_rgb(183, 243, 199),
         }
     }
@@ -82,31 +74,27 @@ impl M3Palette {
     pub fn light() -> Self {
         Self {
             dark: false,
-            canvas_top: Color32::from_rgb(236, 242, 255),
-            canvas_bottom: Color32::from_rgb(246, 248, 253),
-            glow_primary: Color32::from_rgba_unmultiplied(120, 162, 235, 36),
-            glow_accent: Color32::from_rgba_unmultiplied(170, 199, 255, 42),
-            surface: Color32::from_rgb(244, 246, 252),
-            surface_container_low: Color32::from_rgb(250, 251, 255),
-            surface_container_highest: Color32::from_rgb(223, 229, 242),
-            glass_fill: Color32::from_rgba_unmultiplied(255, 255, 255, 196),
-            glass_fill_strong: Color32::from_rgba_unmultiplied(255, 255, 255, 235),
-            glass_fill_hover: Color32::from_rgba_unmultiplied(235, 242, 255, 230),
-            glass_border: Color32::from_rgba_unmultiplied(65, 95, 145, 36),
-            glass_border_strong: Color32::from_rgba_unmultiplied(65, 95, 145, 68),
-            glass_tint_blue: Color32::from_rgba_unmultiplied(214, 227, 255, 175),
-            glass_tint_blue_border: Color32::from_rgba_unmultiplied(65, 95, 145, 64),
-            glass_tint_green: Color32::from_rgba_unmultiplied(200, 247, 212, 180),
-            glass_tint_green_border: Color32::from_rgba_unmultiplied(27, 109, 61, 64),
-            primary: Color32::from_rgb(55, 90, 152),
+            surface: Color32::from_rgb(249, 249, 255),
+            surface_container_low: Color32::from_rgb(243, 243, 250),
+            surface_container_highest: Color32::from_rgb(226, 226, 233),
+            glass_fill: Color32::from_rgb(237, 237, 244),
+            glass_fill_strong: Color32::from_rgb(231, 232, 238),
+            glass_fill_hover: Color32::from_rgb(218, 226, 249),
+            glass_border: Color32::from_rgba_unmultiplied(196, 198, 208, 180),
+            glass_border_strong: Color32::from_rgb(116, 119, 127),
+            glass_tint_blue: Color32::from_rgb(214, 227, 255),
+            glass_tint_blue_border: Color32::from_rgba_unmultiplied(65, 95, 145, 76),
+            glass_tint_green: Color32::from_rgb(200, 247, 212),
+            glass_tint_green_border: Color32::from_rgba_unmultiplied(27, 109, 61, 76),
+            primary: Color32::from_rgb(65, 95, 145),
             on_primary: Color32::WHITE,
             primary_container: Color32::from_rgb(214, 227, 255),
-            on_primary_container: Color32::from_rgb(12, 34, 72),
-            secondary_container: Color32::from_rgb(222, 231, 248),
-            on_secondary_container: Color32::from_rgb(20, 31, 52),
-            on_surface: Color32::from_rgb(22, 27, 38),
-            on_surface_variant: Color32::from_rgb(84, 92, 110),
-            outline: Color32::from_rgb(120, 128, 146),
+            on_primary_container: Color32::from_rgb(0, 27, 62),
+            secondary_container: Color32::from_rgb(218, 226, 249),
+            on_secondary_container: Color32::from_rgb(19, 28, 43),
+            on_surface: Color32::from_rgb(25, 28, 32),
+            on_surface_variant: Color32::from_rgb(68, 71, 78),
+            outline: Color32::from_rgb(116, 119, 127),
             error: Color32::from_rgb(186, 26, 26),
             error_container: Color32::from_rgb(255, 218, 214),
             on_error_container: Color32::from_rgb(65, 0, 2),
@@ -170,83 +158,26 @@ pub fn apply_m3_theme(ctx: &egui::Context, dark: bool) -> M3Palette {
     p
 }
 
-/// Paints a smooth radial gradient circle using a vertex-colored triangle fan
-/// (no hard ring edges).
-fn paint_radial_glow(painter: &egui::Painter, center: Pos2, radius: f32, center_color: Color32) {
-    const SEGMENTS: usize = 40;
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(center, center_color);
-    for i in 0..=SEGMENTS {
-        let angle = (i as f32) * std::f32::consts::TAU / (SEGMENTS as f32);
-        let p = pos2(center.x + angle.cos() * radius, center.y + angle.sin() * radius);
-        mesh.colored_vertex(p, Color32::TRANSPARENT);
-    }
-    for i in 1..=SEGMENTS {
-        mesh.add_triangle(0, i as u32, (i + 1) as u32);
-    }
-    painter.add(Shape::mesh(mesh));
-}
-
-/// Paints the Liquid Glass vertical gradient canvas and smooth ambient glows.
+/// Paints the clean Material Design 3 surface canvas.
 pub fn paint_glass_backdrop(painter: &egui::Painter, rect: Rect, p: &M3Palette) {
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(rect.left_top(), p.canvas_top);
-    mesh.colored_vertex(rect.right_top(), p.canvas_top);
-    mesh.colored_vertex(rect.right_bottom(), p.canvas_bottom);
-    mesh.colored_vertex(rect.left_bottom(), p.canvas_bottom);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    painter.add(Shape::mesh(mesh));
-
-    paint_radial_glow(
-        painter,
-        pos2(rect.left() + rect.width() * 0.14, rect.top() + 90.0),
-        440.0,
-        p.glow_primary,
-    );
-    paint_radial_glow(
-        painter,
-        pos2(
-            rect.right() - rect.width() * 0.16,
-            rect.bottom() - rect.height() * 0.18,
-        ),
-        420.0,
-        p.glow_accent,
-    );
+    painter.rect_filled(rect, Rounding::ZERO, p.surface);
 }
 
-/// Paints a clean frosted glass surface using strictly rounded primitives
-/// (soft drop shadow + translucent fill + double specular rim — no boxy sheen).
+/// Paints a clean Material Design 3 tonal surface container.
 pub fn paint_glass_surface(
     painter: &egui::Painter,
     rect: Rect,
     radius: f32,
     fill: Color32,
     border: Color32,
-    dark: bool,
+    _dark: bool,
 ) {
-    let shadow_color = if dark {
-        Color32::from_rgba_unmultiplied(0, 0, 0, 48)
-    } else {
-        Color32::from_rgba_unmultiplied(22, 38, 72, 18)
-    };
-    painter.rect_filled(
-        rect.translate(vec2(0.0, 4.0)).expand(1.0),
-        Rounding::same(radius + 1.0),
-        shadow_color,
+    painter.rect(
+        rect,
+        Rounding::same(radius),
+        fill,
+        Stroke::new(1.0_f32, border),
     );
-    painter.rect_filled(rect, Rounding::same(radius), fill);
-    let inner_rim = if dark {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 14)
-    } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 120)
-    };
-    painter.rect_stroke(
-        rect.shrink(1.0),
-        Rounding::same((radius - 1.0).max(0.0)),
-        Stroke::new(1.0_f32, inner_rim),
-    );
-    painter.rect_stroke(rect, Rounding::same(radius), Stroke::new(1.0_f32, border));
 }
 
 /// Shared Material Symbols-inspired geometric icon set painted on a 24x24 grid.
@@ -458,48 +389,23 @@ pub fn m3_card(ui: &mut egui::Ui, p: &M3Palette, add_contents: impl FnOnce(&mut 
     m3_tinted_card(ui, p.glass_fill, p.glass_border, p.dark, add_contents);
 }
 
-/// Tinted Liquid Glass card (used for active transfers, Bento cards, or alerts).
+/// Material Design 3 tonal surface card (`20px` radius).
 pub fn m3_tinted_card(
     ui: &mut egui::Ui,
     fill: Color32,
     border: Color32,
-    dark: bool,
+    _dark: bool,
     add_contents: impl FnOnce(&mut egui::Ui),
 ) {
-    let where_to_put_background = ui.painter().add(Shape::Noop);
-    let inner = Frame::none()
+    Frame::none()
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, border))
+        .rounding(Rounding::same(20.0))
         .inner_margin(Margin::same(18.0))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             add_contents(ui);
         });
-    let rect = inner.response.rect;
-    let shadow_color = if dark {
-        Color32::from_rgba_unmultiplied(0, 0, 0, 48)
-    } else {
-        Color32::from_rgba_unmultiplied(22, 38, 72, 18)
-    };
-    let inner_rim = if dark {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 14)
-    } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 120)
-    };
-    let shapes = vec![
-        Shape::rect_filled(
-            rect.translate(vec2(0.0, 4.0)).expand(1.0),
-            Rounding::same(23.0),
-            shadow_color,
-        ),
-        Shape::rect_filled(rect, Rounding::same(22.0), fill),
-        Shape::rect_stroke(
-            rect.shrink(1.0),
-            Rounding::same(21.0),
-            Stroke::new(1.0_f32, inner_rim),
-        ),
-        Shape::rect_stroke(rect, Rounding::same(22.0), Stroke::new(1.0_f32, border)),
-    ];
-    ui.painter()
-        .set(where_to_put_background, Shape::Vec(shapes));
 }
 
 /// Clickable Bento quick-action glass tile.

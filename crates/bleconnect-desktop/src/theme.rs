@@ -1,15 +1,29 @@
-//! Unified Material Design 3 theme tokens, vector icons, and reusable widgets
-//! for pure-Rust `egui` (matching `BleConnectTheme.kt` on Android).
+//! Unified Liquid Glass + Material Design 3 theme tokens, vector icons, and
+//! reusable widgets for pure-Rust `egui` (matching `BleConnectTheme.kt` on Android).
 
-use eframe::egui::{self, pos2, vec2, Color32, Frame, Margin, Pos2, Rect, Rounding, Sense, Stroke, Vec2};
+use eframe::egui::{
+    self, pos2, vec2, Color32, Frame, Margin, Mesh, Pos2, Rect, Rounding, Sense, Shape, Stroke, Vec2,
+};
 
 #[derive(Debug, Clone, Copy)]
 pub struct M3Palette {
+    pub dark: bool,
+    pub canvas_top: Color32,
+    pub canvas_bottom: Color32,
+    pub glow_primary: Color32,
+    pub glow_accent: Color32,
     pub surface: Color32,
     pub surface_container_low: Color32,
-    pub surface_container: Color32,
-    pub surface_container_high: Color32,
     pub surface_container_highest: Color32,
+    pub glass_fill: Color32,
+    pub glass_fill_strong: Color32,
+    pub glass_fill_hover: Color32,
+    pub glass_border: Color32,
+    pub glass_border_strong: Color32,
+    pub glass_tint_blue: Color32,
+    pub glass_tint_blue_border: Color32,
+    pub glass_tint_green: Color32,
+    pub glass_tint_green_border: Color32,
     pub primary: Color32,
     pub on_primary: Color32,
     pub primary_container: Color32,
@@ -19,7 +33,6 @@ pub struct M3Palette {
     pub on_surface: Color32,
     pub on_surface_variant: Color32,
     pub outline: Color32,
-    pub outline_variant: Color32,
     pub error: Color32,
     pub error_container: Color32,
     pub on_error_container: Color32,
@@ -31,47 +44,69 @@ pub struct M3Palette {
 impl M3Palette {
     pub fn dark() -> Self {
         Self {
-            surface: Color32::from_rgb(17, 19, 24),
-            surface_container_low: Color32::from_rgb(25, 28, 32),
-            surface_container: Color32::from_rgb(29, 32, 36),
-            surface_container_high: Color32::from_rgb(40, 42, 47),
-            surface_container_highest: Color32::from_rgb(51, 53, 58),
+            dark: true,
+            canvas_top: Color32::from_rgb(29, 36, 50),
+            canvas_bottom: Color32::from_rgb(11, 13, 18),
+            glow_primary: Color32::from_rgba_unmultiplied(40, 71, 119, 44),
+            glow_accent: Color32::from_rgba_unmultiplied(170, 199, 255, 22),
+            surface: Color32::from_rgb(14, 17, 24),
+            surface_container_low: Color32::from_rgb(20, 24, 33),
+            surface_container_highest: Color32::from_rgb(45, 52, 68),
+            glass_fill: Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+            glass_fill_strong: Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+            glass_fill_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 34),
+            glass_border: Color32::from_rgba_unmultiplied(255, 255, 255, 32),
+            glass_border_strong: Color32::from_rgba_unmultiplied(255, 255, 255, 52),
+            glass_tint_blue: Color32::from_rgba_unmultiplied(40, 71, 119, 78),
+            glass_tint_blue_border: Color32::from_rgba_unmultiplied(170, 199, 255, 62),
+            glass_tint_green: Color32::from_rgba_unmultiplied(24, 82, 48, 86),
+            glass_tint_green_border: Color32::from_rgba_unmultiplied(183, 243, 199, 58),
             primary: Color32::from_rgb(170, 199, 255),
-            on_primary: Color32::from_rgb(10, 48, 95),
+            on_primary: Color32::from_rgb(11, 26, 51),
             primary_container: Color32::from_rgb(40, 71, 119),
             on_primary_container: Color32::from_rgb(214, 227, 255),
-            secondary_container: Color32::from_rgb(62, 71, 89),
-            on_secondary_container: Color32::from_rgb(218, 226, 249),
-            on_surface: Color32::from_rgb(226, 226, 233),
-            on_surface_variant: Color32::from_rgb(196, 198, 208),
-            outline: Color32::from_rgb(142, 144, 153),
-            outline_variant: Color32::from_rgb(68, 71, 78),
+            secondary_container: Color32::from_rgb(48, 57, 74),
+            on_secondary_container: Color32::from_rgb(222, 230, 248),
+            on_surface: Color32::from_rgb(240, 243, 250),
+            on_surface_variant: Color32::from_rgb(168, 176, 194),
+            outline: Color32::from_rgb(122, 130, 148),
             error: Color32::from_rgb(255, 180, 171),
-            error_container: Color32::from_rgb(147, 0, 10),
+            error_container: Color32::from_rgb(112, 24, 28),
             on_error_container: Color32::from_rgb(255, 218, 214),
-            success: Color32::from_rgb(134, 218, 155),
-            success_container: Color32::from_rgb(24, 82, 48),
+            success: Color32::from_rgb(111, 227, 150),
+            success_container: Color32::from_rgba_unmultiplied(24, 82, 48, 178),
             on_success_container: Color32::from_rgb(183, 243, 199),
         }
     }
 
     pub fn light() -> Self {
         Self {
-            surface: Color32::from_rgb(249, 249, 255),
-            surface_container_low: Color32::from_rgb(243, 243, 250),
-            surface_container: Color32::from_rgb(237, 237, 244),
-            surface_container_high: Color32::from_rgb(231, 232, 238),
-            surface_container_highest: Color32::from_rgb(226, 226, 233),
-            primary: Color32::from_rgb(65, 95, 145),
+            dark: false,
+            canvas_top: Color32::from_rgb(236, 242, 255),
+            canvas_bottom: Color32::from_rgb(246, 248, 253),
+            glow_primary: Color32::from_rgba_unmultiplied(120, 162, 235, 36),
+            glow_accent: Color32::from_rgba_unmultiplied(170, 199, 255, 42),
+            surface: Color32::from_rgb(244, 246, 252),
+            surface_container_low: Color32::from_rgb(250, 251, 255),
+            surface_container_highest: Color32::from_rgb(223, 229, 242),
+            glass_fill: Color32::from_rgba_unmultiplied(255, 255, 255, 196),
+            glass_fill_strong: Color32::from_rgba_unmultiplied(255, 255, 255, 235),
+            glass_fill_hover: Color32::from_rgba_unmultiplied(235, 242, 255, 230),
+            glass_border: Color32::from_rgba_unmultiplied(65, 95, 145, 36),
+            glass_border_strong: Color32::from_rgba_unmultiplied(65, 95, 145, 68),
+            glass_tint_blue: Color32::from_rgba_unmultiplied(214, 227, 255, 175),
+            glass_tint_blue_border: Color32::from_rgba_unmultiplied(65, 95, 145, 64),
+            glass_tint_green: Color32::from_rgba_unmultiplied(200, 247, 212, 180),
+            glass_tint_green_border: Color32::from_rgba_unmultiplied(27, 109, 61, 64),
+            primary: Color32::from_rgb(55, 90, 152),
             on_primary: Color32::WHITE,
             primary_container: Color32::from_rgb(214, 227, 255),
-            on_primary_container: Color32::from_rgb(0, 27, 62),
-            secondary_container: Color32::from_rgb(218, 226, 249),
-            on_secondary_container: Color32::from_rgb(19, 28, 43),
-            on_surface: Color32::from_rgb(25, 28, 32),
-            on_surface_variant: Color32::from_rgb(68, 71, 78),
-            outline: Color32::from_rgb(116, 119, 127),
-            outline_variant: Color32::from_rgb(196, 198, 208),
+            on_primary_container: Color32::from_rgb(12, 34, 72),
+            secondary_container: Color32::from_rgb(222, 231, 248),
+            on_secondary_container: Color32::from_rgb(20, 31, 52),
+            on_surface: Color32::from_rgb(22, 27, 38),
+            on_surface_variant: Color32::from_rgb(84, 92, 110),
+            outline: Color32::from_rgb(120, 128, 146),
             error: Color32::from_rgb(186, 26, 26),
             error_container: Color32::from_rgb(255, 218, 214),
             on_error_container: Color32::from_rgb(65, 0, 2),
@@ -95,43 +130,82 @@ pub fn apply_m3_theme(ctx: &egui::Context, dark: bool) -> M3Palette {
     };
     visuals.panel_fill = p.surface;
     visuals.window_fill = p.surface_container_low;
-    visuals.extreme_bg_color = p.surface_container_highest;
-    visuals.faint_bg_color = p.surface_container;
+    visuals.extreme_bg_color = if dark {
+        Color32::from_rgba_unmultiplied(11, 14, 21, 190)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 225)
+    };
+    visuals.faint_bg_color = p.glass_fill;
     visuals.override_text_color = Some(p.on_surface);
     visuals.selection.bg_fill = p.primary_container;
     visuals.selection.stroke = Stroke::new(1.5_f32, p.primary);
 
-    visuals.widgets.noninteractive.bg_fill = p.surface_container;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.outline_variant);
-    visuals.widgets.noninteractive.rounding = Rounding::same(12.0);
+    visuals.widgets.noninteractive.bg_fill = p.glass_fill;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.glass_border);
+    visuals.widgets.noninteractive.rounding = Rounding::same(14.0);
 
-    visuals.widgets.inactive.bg_fill = p.surface_container_high;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.outline_variant);
-    visuals.widgets.inactive.rounding = Rounding::same(12.0);
+    visuals.widgets.inactive.bg_fill = p.glass_fill_strong;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.glass_border);
+    visuals.widgets.inactive.rounding = Rounding::same(14.0);
 
-    visuals.widgets.hovered.bg_fill = p.secondary_container;
+    visuals.widgets.hovered.bg_fill = p.glass_fill_hover;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.primary);
-    visuals.widgets.hovered.rounding = Rounding::same(12.0);
+    visuals.widgets.hovered.rounding = Rounding::same(14.0);
 
     visuals.widgets.active.bg_fill = p.primary_container;
     visuals.widgets.active.bg_stroke = Stroke::new(1.5_f32, p.primary);
-    visuals.widgets.active.rounding = Rounding::same(12.0);
+    visuals.widgets.active.rounding = Rounding::same(14.0);
 
     visuals.widgets.open.bg_fill = p.surface_container_highest;
     visuals.widgets.open.bg_stroke = Stroke::new(1.5_f32, p.primary);
-    visuals.widgets.open.rounding = Rounding::same(12.0);
+    visuals.widgets.open.rounding = Rounding::same(14.0);
 
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(10.0, 10.0);
-    style.spacing.button_padding = Vec2::new(18.0, 10.0);
-    style.spacing.interact_size = Vec2::new(40.0, 36.0);
+    style.spacing.button_padding = Vec2::new(16.0, 9.0);
+    style.spacing.interact_size = Vec2::new(40.0, 34.0);
     ctx.set_style(style);
     p
 }
 
+/// Paints the Liquid Glass vertical gradient canvas and soft ambient glows.
+pub fn paint_glass_backdrop(painter: &egui::Painter, rect: Rect, p: &M3Palette) {
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(rect.left_top(), p.canvas_top);
+    mesh.colored_vertex(rect.right_top(), p.canvas_top);
+    mesh.colored_vertex(rect.right_bottom(), p.canvas_bottom);
+    mesh.colored_vertex(rect.left_bottom(), p.canvas_bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(mesh));
+
+    // Soft concentric circles approximate radial ambient glow without shaders.
+    let top_center = pos2(rect.left() + rect.width() * 0.16, rect.top() + 70.0);
+    for (scale, alpha_mul) in [(1.0_f32, 0.28_f32), (0.68, 0.36), (0.4, 0.45)] {
+        painter.circle_filled(
+            top_center,
+            240.0 * scale,
+            p.glow_primary.linear_multiply(alpha_mul),
+        );
+    }
+
+    let bottom_center = pos2(
+        rect.right() - rect.width() * 0.14,
+        rect.bottom() - rect.height() * 0.18,
+    );
+    for (scale, alpha_mul) in [(1.0_f32, 0.26_f32), (0.65, 0.34), (0.38, 0.42)] {
+        painter.circle_filled(
+            bottom_center,
+            220.0 * scale,
+            p.glow_accent.linear_multiply(alpha_mul),
+        );
+    }
+}
+
 /// Shared Material Symbols-inspired geometric icon set painted on a 24x24 grid.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum M3Icon {
     Overview,
@@ -146,6 +220,7 @@ pub enum M3Icon {
     Refresh,
     Close,
     FolderOpen,
+    Bell,
 }
 
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: M3Icon, color: Color32) {
@@ -156,16 +231,15 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: M3Icon, color: Colo
 
     match icon {
         M3Icon::Overview => {
-            // Rounded Material Home icon
             let roof = vec![pt(4.0, 11.0), pt(12.0, 4.0), pt(20.0, 11.0)];
-            painter.add(egui::Shape::line(roof, stroke));
+            painter.add(Shape::line(roof, stroke));
             let walls = vec![
                 pt(6.0, 10.0),
                 pt(6.0, 19.5),
                 pt(18.0, 19.5),
                 pt(18.0, 10.0),
             ];
-            painter.add(egui::Shape::line(walls, stroke));
+            painter.add(Shape::line(walls, stroke));
             painter.rect_stroke(
                 Rect::from_min_max(pt(10.0, 14.0), pt(14.0, 19.5)),
                 Rounding::same(1.5 * s),
@@ -173,20 +247,18 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: M3Icon, color: Colo
             );
         }
         M3Icon::Commands => {
-            // Rounded Material Terminal icon
             painter.rect_stroke(
                 Rect::from_min_max(pt(3.5, 5.0), pt(20.5, 19.0)),
                 Rounding::same(2.5 * s),
                 stroke,
             );
-            painter.add(egui::Shape::line(
+            painter.add(Shape::line(
                 vec![pt(7.5, 9.5), pt(10.5, 12.0), pt(7.5, 14.5)],
                 stroke,
             ));
             painter.line_segment([pt(12.5, 14.5), pt(16.5, 14.5)], stroke);
         }
         M3Icon::Files => {
-            // Rounded Material Folder icon
             let pts = vec![
                 pt(3.5, 7.0),
                 pt(3.5, 18.5),
@@ -196,10 +268,9 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: M3Icon, color: Colo
                 pt(9.5, 6.5),
                 pt(3.5, 6.5),
             ];
-            painter.add(egui::Shape::closed_line(pts, stroke));
+            painter.add(Shape::closed_line(pts, stroke));
         }
         M3Icon::Devices => {
-            // Phone & Laptop silhouette
             painter.rect_stroke(
                 Rect::from_min_max(pt(3.0, 6.0), pt(14.5, 15.0)),
                 Rounding::same(1.8 * s),
@@ -214,7 +285,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: M3Icon, color: Colo
             painter.circle_filled(pt(18.25, 17.0), 0.9 * s, color);
         }
         M3Icon::Settings => {
-            // Material Gear / Tuners
             painter.circle_stroke(pt(12.0, 12.0), 3.3 * s, stroke);
             painter.circle_stroke(pt(12.0, 12.0), 7.2 * s, stroke);
             for i in 0..8 {
@@ -230,7 +300,6 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: M3Icon, color: Colo
             }
         }
         M3Icon::Bluetooth => {
-            // Classic Bluetooth rune
             let path = vec![
                 pt(7.5, 7.5),
                 pt(16.5, 16.0),
@@ -239,7 +308,7 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: M3Icon, color: Colo
                 pt(16.5, 8.0),
                 pt(7.5, 16.5),
             ];
-            painter.add(egui::Shape::line(path, stroke));
+            painter.add(Shape::line(path, stroke));
         }
         M3Icon::Clipboard => {
             painter.rect_stroke(
@@ -257,22 +326,22 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: M3Icon, color: Colo
         }
         M3Icon::Upload => {
             painter.line_segment([pt(12.0, 15.5), pt(12.0, 5.5)], stroke);
-            painter.add(egui::Shape::line(
+            painter.add(Shape::line(
                 vec![pt(8.0, 9.5), pt(12.0, 5.5), pt(16.0, 9.5)],
                 stroke,
             ));
-            painter.add(egui::Shape::line(
+            painter.add(Shape::line(
                 vec![pt(5.0, 16.0), pt(5.0, 19.0), pt(19.0, 19.0), pt(19.0, 16.0)],
                 stroke,
             ));
         }
         M3Icon::Download => {
             painter.line_segment([pt(12.0, 5.5), pt(12.0, 15.5)], stroke);
-            painter.add(egui::Shape::line(
+            painter.add(Shape::line(
                 vec![pt(8.0, 11.5), pt(12.0, 15.5), pt(16.0, 11.5)],
                 stroke,
             ));
-            painter.add(egui::Shape::line(
+            painter.add(Shape::line(
                 vec![pt(5.0, 16.0), pt(5.0, 19.0), pt(19.0, 19.0), pt(19.0, 16.0)],
                 stroke,
             ));
@@ -283,8 +352,8 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: M3Icon, color: Colo
                 let a = -0.5 + (i as f32) * (std::f32::consts::TAU * 0.78 / 12.0);
                 pts.push(pt(12.0 + a.cos() * 6.8, 12.0 + a.sin() * 6.8));
             }
-            painter.add(egui::Shape::line(pts, stroke));
-            painter.add(egui::Shape::line(
+            painter.add(Shape::line(pts, stroke));
+            painter.add(Shape::line(
                 vec![pt(16.0, 4.8), pt(18.4, 8.6), pt(14.0, 9.4)],
                 stroke,
             ));
@@ -302,11 +371,31 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: M3Icon, color: Colo
                 pt(7.0, 11.0),
                 pt(4.5, 18.0),
             ];
-            painter.add(egui::Shape::line(pts, stroke));
-            painter.add(egui::Shape::line(
-                vec![pt(3.5, 7.0), pt(9.5, 7.0), pt(11.5, 9.0), pt(18.5, 9.0), pt(18.5, 11.0)],
+            painter.add(Shape::line(pts, stroke));
+            painter.add(Shape::line(
+                vec![
+                    pt(3.5, 7.0),
+                    pt(9.5, 7.0),
+                    pt(11.5, 9.0),
+                    pt(18.5, 9.0),
+                    pt(18.5, 11.0),
+                ],
                 stroke,
             ));
+        }
+        M3Icon::Bell => {
+            let body = vec![
+                pt(6.5, 15.5),
+                pt(7.5, 10.0),
+                pt(9.0, 6.5),
+                pt(12.0, 5.5),
+                pt(15.0, 6.5),
+                pt(16.5, 10.0),
+                pt(17.5, 15.5),
+            ];
+            painter.add(Shape::line(body, stroke));
+            painter.line_segment([pt(5.0, 16.0), pt(19.0, 16.0)], stroke);
+            painter.circle_filled(pt(12.0, 18.8), 1.4 * s, color);
         }
     }
 }
@@ -319,12 +408,12 @@ pub fn m3_icon(ui: &mut egui::Ui, icon: M3Icon, size: f32, color: Color32) {
     }
 }
 
-/// Material 3 tonal surface card (`20dp` radius, soft elevation).
+/// Liquid Glass card (`22px` radius, translucent fill + specular rim stroke).
 pub fn m3_card(ui: &mut egui::Ui, p: &M3Palette, add_contents: impl FnOnce(&mut egui::Ui)) {
     Frame::none()
-        .fill(p.surface_container)
-        .stroke(Stroke::new(1.0_f32, p.outline_variant.linear_multiply(0.55)))
-        .rounding(Rounding::same(20.0))
+        .fill(p.glass_fill)
+        .stroke(Stroke::new(1.0_f32, p.glass_border))
+        .rounding(Rounding::same(22.0))
         .inner_margin(Margin::same(18.0))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -332,7 +421,7 @@ pub fn m3_card(ui: &mut egui::Ui, p: &M3Palette, add_contents: impl FnOnce(&mut 
         });
 }
 
-/// Material 3 tinted hero card (used for primary connection status or active alert).
+/// Tinted Liquid Glass card (used for active transfers, Bento tiles, or alerts).
 pub fn m3_tinted_card(
     ui: &mut egui::Ui,
     fill: Color32,
@@ -342,15 +431,151 @@ pub fn m3_tinted_card(
     Frame::none()
         .fill(fill)
         .stroke(Stroke::new(1.0_f32, border))
-        .rounding(Rounding::same(24.0))
-        .inner_margin(Margin::same(20.0))
+        .rounding(Rounding::same(22.0))
+        .inner_margin(Margin::same(18.0))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             add_contents(ui);
         });
 }
 
-/// Circular/squircle icon container badge (40x40dp).
+/// Clickable Bento quick-action glass tile.
+pub fn bento_tile(
+    ui: &mut egui::Ui,
+    p: &M3Palette,
+    fill: Color32,
+    border: Color32,
+    icon: M3Icon,
+    icon_fg: Color32,
+    title: &str,
+    subtitle: &str,
+    enabled: bool,
+) -> egui::Response {
+    let desired = vec2(ui.available_width(), 92.0);
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(desired, sense);
+    if ui.is_rect_visible(rect) {
+        let active_fill = if !enabled {
+            p.glass_fill.linear_multiply(0.6)
+        } else if response.hovered() {
+            fill.linear_multiply(1.25)
+        } else {
+            fill
+        };
+        let active_border = if enabled && response.hovered() {
+            p.primary.linear_multiply(0.75)
+        } else {
+            border
+        };
+        ui.painter().rect(
+            rect,
+            Rounding::same(20.0),
+            active_fill,
+            Stroke::new(1.0_f32, active_border),
+        );
+
+        let icon_rect = Rect::from_min_size(rect.min + vec2(16.0, 16.0), vec2(20.0, 20.0));
+        let fg_alpha = if enabled { 1.0 } else { 0.45 };
+        paint_icon(
+            ui.painter(),
+            icon_rect,
+            icon,
+            icon_fg.linear_multiply(fg_alpha),
+        );
+
+        let title_galley = ui.painter().layout_no_wrap(
+            title.to_string(),
+            egui::FontId::proportional(14.5),
+            p.on_surface.linear_multiply(fg_alpha),
+        );
+        ui.painter().galley(
+            pos2(rect.left() + 44.0, rect.top() + 17.0),
+            title_galley,
+            p.on_surface,
+        );
+
+        let sub_galley = ui.painter().layout(
+            subtitle.to_string(),
+            egui::FontId::proportional(12.0),
+            p.on_surface_variant.linear_multiply(fg_alpha),
+            (rect.width() - 32.0).max(40.0),
+        );
+        ui.painter().galley(
+            pos2(rect.left() + 16.0, rect.top() + 52.0),
+            sub_galley,
+            p.on_surface_variant,
+        );
+    }
+    response
+}
+
+/// Top glass navigation pill tab.
+pub fn glass_tab_pill(
+    ui: &mut egui::Ui,
+    p: &M3Palette,
+    label: &str,
+    selected: bool,
+) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        egui::FontId::proportional(13.5),
+        if selected {
+            p.on_surface
+        } else {
+            p.on_surface_variant
+        },
+    );
+    let desired = vec2((galley.size().x + 28.0).max(74.0), 34.0);
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let (bg, stroke) = if selected {
+            (p.glass_fill_strong, Stroke::new(1.0_f32, p.glass_border_strong))
+        } else if response.hovered() {
+            (p.glass_fill, Stroke::new(1.0_f32, p.glass_border))
+        } else {
+            (Color32::TRANSPARENT, Stroke::NONE)
+        };
+        ui.painter().rect(rect, Rounding::same(17.0), bg, stroke);
+        let text_pos = rect.center() - galley.size() * 0.5;
+        ui.painter().galley(text_pos, galley, p.on_surface);
+    }
+    response
+}
+
+/// Clickable device status pill in the top glass bar.
+pub fn glass_device_pill(
+    ui: &mut egui::Ui,
+    bg: Color32,
+    border: Color32,
+    dot: Color32,
+    fg: Color32,
+    text: &str,
+) -> egui::Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), egui::FontId::proportional(12.5), fg);
+    let desired = vec2(galley.size().x + 36.0, 34.0);
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let fill = if response.hovered() {
+            bg.linear_multiply(1.18)
+        } else {
+            bg
+        };
+        ui.painter()
+            .rect(rect, Rounding::same(17.0), fill, Stroke::new(1.0_f32, border));
+        ui.painter()
+            .circle_filled(pos2(rect.left() + 14.0, rect.center().y), 4.0, dot);
+        ui.painter().galley(
+            pos2(rect.left() + 25.0, rect.center().y - galley.size().y * 0.5),
+            galley,
+            fg,
+        );
+    }
+    response
+}
+
+/// Circular/squircle icon container badge.
 pub fn m3_icon_badge(ui: &mut egui::Ui, icon: M3Icon, bg: Color32, fg: Color32, size: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     if ui.is_rect_visible(rect) {
@@ -361,61 +586,21 @@ pub fn m3_icon_badge(ui: &mut egui::Ui, icon: M3Icon, bg: Color32, fg: Color32, 
     }
 }
 
-/// Material 3 pill status badge with live colored indicator dot.
+/// Pill status badge with live colored indicator dot.
 pub fn m3_status_pill(ui: &mut egui::Ui, bg: Color32, dot: Color32, fg: Color32, text: &str) {
     Frame::none()
         .fill(bg)
+        .stroke(Stroke::new(1.0_f32, dot.linear_multiply(0.35)))
         .rounding(Rounding::same(14.0))
-        .inner_margin(Margin::symmetric(12.0, 5.0))
+        .inner_margin(Margin::symmetric(11.0, 5.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (dot_rect, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
-                ui.painter()
-                    .circle_filled(dot_rect.center(), 4.0, dot);
-                ui.label(egui::RichText::new(text).color(fg).strong().size(12.5));
+                ui.painter().circle_filled(dot_rect.center(), 4.0, dot);
+                ui.label(egui::RichText::new(text).color(fg).strong().size(12.0));
             });
         });
-}
-
-/// Navigation rail pill destination with vector icon and label.
-pub fn m3_nav_item(
-    ui: &mut egui::Ui,
-    p: &M3Palette,
-    icon: M3Icon,
-    label: &str,
-    selected: bool,
-) -> egui::Response {
-    let desired = vec2(ui.available_width(), 44.0);
-    let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
-    if ui.is_rect_visible(rect) {
-        let bg = if selected {
-            p.secondary_container
-        } else if response.hovered() {
-            p.surface_container_high
-        } else {
-            Color32::TRANSPARENT
-        };
-        let fg = if selected {
-            p.on_secondary_container
-        } else {
-            p.on_surface_variant
-        };
-        ui.painter().rect_filled(rect, Rounding::same(22.0), bg);
-        let icon_rect = Rect::from_center_size(
-            pos2(rect.left() + 24.0, rect.center().y),
-            vec2(20.0, 20.0),
-        );
-        paint_icon(ui.painter(), icon_rect, icon, fg);
-        let galley = ui.painter().layout_no_wrap(
-            label.to_string(),
-            egui::FontId::proportional(14.0),
-            fg,
-        );
-        let text_pos = pos2(rect.left() + 44.0, rect.center().y - galley.size().y * 0.5);
-        ui.painter().galley(text_pos, galley, fg);
-    }
-    response
 }
 
 pub fn m3_filled_button(
@@ -434,11 +619,11 @@ pub fn m3_filled_button(
     } else {
         p.surface_container_highest
     };
-    let btn = egui::Button::new(egui::RichText::new(label).color(fg).strong().size(13.5))
+    let btn = egui::Button::new(egui::RichText::new(label).color(fg).strong().size(13.0))
         .fill(bg)
         .stroke(Stroke::NONE)
-        .rounding(Rounding::same(20.0))
-        .min_size(vec2(0.0, 38.0));
+        .rounding(Rounding::same(18.0))
+        .min_size(vec2(0.0, 36.0));
     ui.add_enabled(enabled, btn)
 }
 
@@ -454,15 +639,15 @@ pub fn m3_tonal_button(
         p.on_surface.linear_multiply(0.38)
     };
     let bg = if enabled {
-        p.secondary_container
+        p.glass_fill_strong
     } else {
-        p.surface_container_high
+        p.glass_fill
     };
-    let btn = egui::Button::new(egui::RichText::new(label).color(fg).strong().size(13.5))
+    let btn = egui::Button::new(egui::RichText::new(label).color(fg).strong().size(13.0))
         .fill(bg)
-        .stroke(Stroke::NONE)
-        .rounding(Rounding::same(20.0))
-        .min_size(vec2(0.0, 38.0));
+        .stroke(Stroke::new(1.0_f32, p.glass_border))
+        .rounding(Rounding::same(18.0))
+        .min_size(vec2(0.0, 36.0));
     ui.add_enabled(enabled, btn)
 }
 
@@ -473,54 +658,50 @@ pub fn m3_outlined_button(
     enabled: bool,
 ) -> egui::Response {
     let fg = if enabled {
-        p.primary
+        p.on_surface
     } else {
         p.on_surface.linear_multiply(0.38)
     };
     let border = if enabled {
-        p.outline
+        p.glass_border_strong
     } else {
-        p.outline_variant
+        p.glass_border
     };
-    let btn = egui::Button::new(egui::RichText::new(label).color(fg).strong().size(13.5))
-        .fill(Color32::TRANSPARENT)
+    let btn = egui::Button::new(egui::RichText::new(label).color(fg).strong().size(13.0))
+        .fill(p.glass_fill)
         .stroke(Stroke::new(1.0_f32, border))
-        .rounding(Rounding::same(20.0))
-        .min_size(vec2(0.0, 38.0));
+        .rounding(Rounding::same(18.0))
+        .min_size(vec2(0.0, 36.0));
     ui.add_enabled(enabled, btn)
 }
 
-/// Material 3 linear progress bar (8px tall, rounded track + primary fill).
+/// Linear progress bar (8px tall, rounded track + primary fill).
 pub fn m3_progress_bar(ui: &mut egui::Ui, p: &M3Palette, progress: f32) {
     let clamped = progress.clamp(0.0, 1.0);
     let desired = vec2(ui.available_width(), 8.0);
     let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
     if ui.is_rect_visible(rect) {
         let r = Rounding::same(4.0);
-        ui.painter()
-            .rect_filled(rect, r, p.surface_container_highest);
+        ui.painter().rect_filled(rect, r, p.glass_fill_strong);
         if clamped > 0.0 {
-            let fill_rect = Rect::from_min_size(rect.min, vec2(rect.width() * clamped, rect.height()));
+            let fill_rect =
+                Rect::from_min_size(rect.min, vec2(rect.width() * clamped, rect.height()));
             ui.painter().rect_filled(fill_rect, r, p.primary);
         }
     }
 }
 
-/// Material 3 horizontal hairline divider.
+/// Horizontal hairline divider.
 pub fn m3_divider(ui: &mut egui::Ui, p: &M3Palette) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     if ui.is_rect_visible(rect) {
-        ui.painter().rect_filled(
-            rect,
-            Rounding::ZERO,
-            p.outline_variant.linear_multiply(0.6),
-        );
+        ui.painter().rect_filled(rect, Rounding::ZERO, p.glass_border);
     }
 }
 
-/// Material Design 3 pill switch.
+/// Pill switch matching Liquid Glass toggle.
 pub fn m3_switch(ui: &mut egui::Ui, p: &M3Palette, on: &mut bool) -> egui::Response {
-    let desired_size = Vec2::new(50.0, 30.0);
+    let desired_size = Vec2::new(46.0, 26.0);
     let (rect, mut response) = ui.allocate_exact_size(desired_size, Sense::click());
     if response.clicked() {
         *on = !*on;
@@ -532,18 +713,18 @@ pub fn m3_switch(ui: &mut egui::Ui, p: &M3Palette, on: &mut bool) -> egui::Respo
         let track_fill = if *on {
             p.primary
         } else {
-            p.surface_container_highest
+            p.glass_fill_strong
         };
         let track_stroke = if *on {
             Stroke::NONE
         } else {
-            Stroke::new(1.5_f32, p.outline)
+            Stroke::new(1.0_f32, p.glass_border_strong)
         };
         ui.painter()
             .rect(rect, Rounding::same(radius), track_fill, track_stroke);
-        let knob_radius = egui::lerp(8.0..=11.0, how_on);
+        let knob_radius = 9.5;
         let cx = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
-        let knob_color = if *on { p.on_primary } else { p.outline };
+        let knob_color = if *on { Color32::WHITE } else { p.on_surface_variant };
         ui.painter()
             .circle_filled(pos2(cx, rect.center().y), knob_radius, knob_color);
     }

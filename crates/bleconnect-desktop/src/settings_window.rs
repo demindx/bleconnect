@@ -1,8 +1,9 @@
-//! Material Design 3 desktop window (`egui` / `eframe`).
+//! Liquid Glass + Bento Hub desktop window (`egui` / `eframe`).
 //!
-//! Shares the exact same Material 3 color system, 5-tab information
-//! architecture (`Overview`, `Commands`, `Files`, `Devices`, `Settings`), and
-//! geometric iconography as the native Kotlin Android app (`BleConnectUi.kt`).
+//! Uses a floating top glass navigation bar (`Home`, `Files`, `Commands`,
+//! `Settings`), a right-aligned live device status pill with a floating
+//! Device Popover (trusted devices + nearby Bluetooth scan/pair), and a
+//! 2-column Bento Hub overview matching the native Kotlin Android app.
 //! Renders `AppSnapshot` from `AppController` and dispatches user actions back
 //! to `AppController` on the Tokio runtime; never imports platform crates directly.
 
@@ -13,9 +14,16 @@ use bleconnect_core::ports::{
     ConnectionState, FileSource, PortError, TransferDirection, TransferPhase, TransferProgress,
 };
 use bleconnect_core::presentation::{AppController, AppSnapshot};
-use eframe::egui::{self, Frame, Margin, RichText, Rounding, Sense, Stroke};
+use eframe::egui::{self, Align2, Color32, Frame, Margin, Order, RichText, Rounding, Sense, Stroke};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
+
+use crate::theme::{
+    apply_m3_theme, bento_tile, format_bytes, glass_device_pill, glass_tab_pill, m3_card,
+    m3_divider, m3_filled_button, m3_icon, m3_icon_badge, m3_outlined_button, m3_progress_bar,
+    m3_status_pill, m3_switch, m3_tinted_card, m3_tonal_button, paint_glass_backdrop, M3Icon,
+    M3Palette,
+};
 
 /// Platform-provided file helper injected by the composition root (`main.rs`)
 /// so the UI layer stays free of direct `bleconnect_platform` imports.
@@ -25,49 +33,21 @@ pub trait DesktopFileHelper: Send + Sync {
     fn expand_download_dir(&self, raw: &str) -> PathBuf;
 }
 
-use crate::theme::{
-    apply_m3_theme, format_bytes, m3_card, m3_divider, m3_filled_button, m3_icon, m3_icon_badge,
-    m3_nav_item, m3_outlined_button, m3_progress_bar, m3_status_pill, m3_switch, m3_tinted_card,
-    m3_tonal_button, M3Icon, M3Palette,
-};
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavTab {
-    Overview,
-    Commands,
+    Home,
     Files,
-    Devices,
+    Commands,
     Settings,
 }
 
 impl NavTab {
     fn title(self) -> &'static str {
         match self {
-            NavTab::Overview => "Overview",
-            NavTab::Commands => "Commands",
+            NavTab::Home => "Home",
             NavTab::Files => "Files",
-            NavTab::Devices => "Devices",
+            NavTab::Commands => "Commands",
             NavTab::Settings => "Settings",
-        }
-    }
-
-    fn subtitle(self) -> &'static str {
-        match self {
-            NavTab::Overview => "Connection status, quick clipboard, and phone finder",
-            NavTab::Commands => "Custom PC shell commands synced to your phone & SmartHome tiles",
-            NavTab::Files => "Send files to your phone or monitor active transfers",
-            NavTab::Devices => "Manage trusted Bluetooth phones and pair new devices",
-            NavTab::Settings => "Synchronization, appearance, and download preferences",
-        }
-    }
-
-    fn icon(self) -> M3Icon {
-        match self {
-            NavTab::Overview => M3Icon::Overview,
-            NavTab::Commands => M3Icon::Commands,
-            NavTab::Files => M3Icon::Files,
-            NavTab::Devices => M3Icon::Devices,
-            NavTab::Settings => M3Icon::Settings,
         }
     }
 }
@@ -79,6 +59,7 @@ pub struct BleConnectWindow {
     focus_rx: watch::Receiver<u64>,
     fs_helper: Arc<dyn DesktopFileHelper>,
     tab: NavTab,
+    device_popover_open: bool,
     download_dir_draft: String,
     clipboard_draft: String,
     file_path_draft: String,
@@ -115,7 +96,8 @@ impl BleConnectWindow {
             stop_rx,
             focus_rx,
             fs_helper,
-            tab: NavTab::Overview,
+            tab: NavTab::Home,
+            device_popover_open: false,
             download_dir_draft,
             clipboard_draft: String::new(),
             file_path_draft: String::new(),
@@ -166,71 +148,308 @@ impl BleConnectWindow {
         });
     }
 
-    fn status_colors(state: ConnectionState, p: &M3Palette) -> (egui::Color32, egui::Color32, egui::Color32) {
+    fn status_colors(state: ConnectionState, p: &M3Palette) -> (Color32, Color32, Color32) {
         match state {
             ConnectionState::Connected => (p.success_container, p.success, p.on_success_container),
             ConnectionState::Backoff => (p.error_container, p.error, p.on_error_container),
-            _ => (p.secondary_container, p.primary, p.on_secondary_container),
+            _ => (p.glass_fill_strong, p.primary, p.on_surface),
         }
     }
 
-    fn render_nav_rail(&mut self, ui: &mut egui::Ui, p: &M3Palette, snap: &AppSnapshot) {
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            m3_icon_badge(ui, M3Icon::Bluetooth, p.primary_container, p.on_primary_container, 38.0);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new("BLEConnect").strong().size(16.0).color(p.on_surface));
-                ui.label(RichText::new("RFCOMM v2").size(11.5).color(p.on_surface_variant));
-            });
-        });
-
-        ui.add_space(20.0);
-
-        for tab in [
-            NavTab::Overview,
-            NavTab::Commands,
-            NavTab::Files,
-            NavTab::Devices,
-            NavTab::Settings,
-        ] {
-            if m3_nav_item(ui, p, tab.icon(), tab.title(), self.tab == tab).clicked() {
-                self.tab = tab;
-            }
-            ui.add_space(2.0);
-        }
-
-        // Pin live connection badge to the bottom of the navigation rail.
-        ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-            ui.add_space(4.0);
-            let (bg, dot, fg) = Self::status_colors(snap.connection_state, p);
-            Frame::none()
-                .fill(p.surface_container)
-                .rounding(Rounding::same(16.0))
-                .inner_margin(Margin::same(12.0))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    m3_status_pill(ui, bg, dot, fg, snap.connection_state.label());
-                    ui.add_space(6.0);
-                    let peer_line = match (&snap.peer, snap.peer_battery) {
-                        (Some(peer), Some(b)) if b.charging => {
-                            format!("{} · {}% ⚡", peer.name, b.level)
-                        }
-                        (Some(peer), Some(b)) => format!("{} · {}%", peer.name, b.level),
-                        (Some(peer), None) => peer.name.clone(),
-                        (None, _) => "No phone connected".to_string(),
-                    };
-                    ui.label(
-                        RichText::new(peer_line)
-                            .size(12.0)
-                            .color(p.on_surface_variant),
+    fn render_top_glass_bar(&mut self, ui: &mut egui::Ui, p: &M3Palette, snap: &AppSnapshot) {
+        Frame::none()
+            .fill(p.glass_fill)
+            .stroke(Stroke::new(1.0_f32, p.glass_border))
+            .rounding(Rounding::same(28.0))
+            .inner_margin(Margin::symmetric(14.0, 9.0))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    // Left: Brand
+                    m3_icon_badge(
+                        ui,
+                        M3Icon::Bluetooth,
+                        p.primary_container,
+                        p.on_primary_container,
+                        34.0,
                     );
+                    ui.label(
+                        RichText::new("BLEConnect")
+                            .strong()
+                            .size(16.0)
+                            .color(p.on_surface),
+                    );
+
+                    ui.add_space(16.0);
+
+                    // Center-left: 4-tab segmented pill bar
+                    Frame::none()
+                        .fill(p.glass_fill)
+                        .stroke(Stroke::new(1.0_f32, p.glass_border))
+                        .rounding(Rounding::same(20.0))
+                        .inner_margin(Margin::same(3.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                for tab in [
+                                    NavTab::Home,
+                                    NavTab::Files,
+                                    NavTab::Commands,
+                                    NavTab::Settings,
+                                ] {
+                                    if glass_tab_pill(ui, p, tab.title(), self.tab == tab).clicked()
+                                    {
+                                        self.tab = tab;
+                                        self.device_popover_open = false;
+                                    }
+                                }
+                            });
+                        });
+
+                    // Right: Live Device Pill (opens Device Popover)
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (bg, dot, fg) = Self::status_colors(snap.connection_state, p);
+                        let border = if snap.connection_state == ConnectionState::Connected {
+                            p.glass_tint_green_border
+                        } else {
+                            p.glass_border_strong
+                        };
+                        let label = match (&snap.peer, snap.peer_battery) {
+                            (Some(peer), Some(b)) if b.charging => {
+                                format!("{} · {}% ⚡ ▾", peer.name, b.level)
+                            }
+                            (Some(peer), Some(b)) => format!("{} · {}% ▾", peer.name, b.level),
+                            (Some(peer), None) => format!("{} ▾", peer.name),
+                            (None, _) => format!("{} ▾", snap.connection_state.label()),
+                        };
+                        if glass_device_pill(ui, bg, border, dot, fg, &label).clicked() {
+                            self.device_popover_open = !self.device_popover_open;
+                        }
+                    });
                 });
-        });
+            });
+    }
+
+    fn render_device_popover(&mut self, ctx: &egui::Context, p: &M3Palette, snap: &AppSnapshot) {
+        if !self.device_popover_open {
+            return;
+        }
+        let active_addr = snap.peer.as_ref().map(|peer| peer.address.as_str());
+
+        egui::Area::new(egui::Id::new("bento_device_popover"))
+            .order(Order::Foreground)
+            .anchor(Align2::RIGHT_TOP, egui::vec2(-22.0, 82.0))
+            .show(ctx, |ui| {
+                Frame::none()
+                    .fill(if p.dark {
+                        Color32::from_rgba_unmultiplied(20, 25, 36, 246)
+                    } else {
+                        Color32::from_rgba_unmultiplied(252, 253, 255, 248)
+                    })
+                    .stroke(Stroke::new(1.0_f32, p.glass_border_strong))
+                    .rounding(Rounding::same(22.0))
+                    .inner_margin(Margin::same(18.0))
+                    .show(ui, |ui| {
+                        ui.set_width(360.0);
+
+                        ui.horizontal(|ui| {
+                            m3_icon_badge(
+                                ui,
+                                M3Icon::Devices,
+                                p.primary_container,
+                                p.on_primary_container,
+                                34.0,
+                            );
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.label(
+                                    RichText::new("Bluetooth Devices")
+                                        .strong()
+                                        .size(15.0)
+                                        .color(p.on_surface),
+                                );
+                                ui.label(
+                                    RichText::new("Trusted RFCOMM phones & pairing")
+                                        .size(11.5)
+                                        .color(p.on_surface_variant),
+                                );
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        egui::vec2(26.0, 26.0),
+                                        Sense::click(),
+                                    );
+                                    if resp.hovered() {
+                                        ui.painter().circle_filled(
+                                            rect.center(),
+                                            13.0,
+                                            p.glass_fill_strong,
+                                        );
+                                    }
+                                    crate::theme::paint_icon(
+                                        ui.painter(),
+                                        egui::Rect::from_center_size(
+                                            rect.center(),
+                                            egui::vec2(14.0, 14.0),
+                                        ),
+                                        M3Icon::Close,
+                                        p.on_surface_variant,
+                                    );
+                                    if resp.clicked() {
+                                        self.device_popover_open = false;
+                                    }
+                                },
+                            );
+                        });
+
+                        ui.add_space(12.0);
+                        m3_divider(ui, p);
+                        ui.add_space(10.0);
+
+                        ui.label(
+                            RichText::new("Trusted devices")
+                                .strong()
+                                .size(13.0)
+                                .color(p.on_surface_variant),
+                        );
+                        ui.add_space(6.0);
+
+                        if snap.trusted_devices.is_empty() {
+                            ui.label(
+                                RichText::new("No trusted phones yet. Scan below to pair.")
+                                    .size(12.5)
+                                    .color(p.on_surface_variant),
+                            );
+                        } else {
+                            for (idx, peer) in snap.trusted_devices.iter().enumerate() {
+                                if idx > 0 {
+                                    ui.add_space(6.0);
+                                    m3_divider(ui, p);
+                                    ui.add_space(6.0);
+                                }
+                                let is_active = active_addr
+                                    .map(|a| a.eq_ignore_ascii_case(&peer.address))
+                                    .unwrap_or(false)
+                                    && snap.connection_state == ConnectionState::Connected;
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        ui.label(RichText::new(&peer.name).strong().size(13.5));
+                                        ui.label(
+                                            RichText::new(&peer.address)
+                                                .size(11.5)
+                                                .color(p.on_surface_variant),
+                                        );
+                                    });
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if m3_outlined_button(ui, p, "Forget", true).clicked() {
+                                                let addr = peer.address.clone();
+                                                let ctrl = Arc::clone(&self.controller);
+                                                self.runtime.spawn(async move {
+                                                    if let Err(err) = ctrl.forget_device(&addr).await
+                                                    {
+                                                        ctrl.set_error(Some(err.to_string()));
+                                                    }
+                                                });
+                                            }
+                                            if is_active {
+                                                m3_status_pill(
+                                                    ui,
+                                                    p.success_container,
+                                                    p.success,
+                                                    p.on_success_container,
+                                                    "Connected",
+                                                );
+                                            }
+                                        },
+                                    );
+                                });
+                            }
+                        }
+
+                        ui.add_space(12.0);
+                        m3_divider(ui, p);
+                        ui.add_space(10.0);
+
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Nearby devices")
+                                    .strong()
+                                    .size(13.0)
+                                    .color(p.on_surface_variant),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let label =
+                                        if snap.discovering { "Scanning..." } else { "Scan" };
+                                    if m3_tonal_button(ui, p, label, !snap.discovering).clicked() {
+                                        let ctrl = Arc::clone(&self.controller);
+                                        self.runtime.spawn(async move {
+                                            let _ = ctrl.discover_devices(6.0).await;
+                                        });
+                                    }
+                                },
+                            );
+                        });
+
+                        if !snap.discovered_devices.is_empty() {
+                            ui.add_space(8.0);
+                            egui::ScrollArea::vertical()
+                                .max_height(180.0)
+                                .show(ui, |ui| {
+                                    for (idx, dev) in snap.discovered_devices.iter().enumerate() {
+                                        if idx > 0 {
+                                            ui.add_space(6.0);
+                                            m3_divider(ui, p);
+                                            ui.add_space(6.0);
+                                        }
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 1.0;
+                                                ui.label(
+                                                    RichText::new(&dev.name).strong().size(13.0),
+                                                );
+                                                ui.label(
+                                                    RichText::new(&dev.address)
+                                                        .size(11.0)
+                                                        .color(p.on_surface_variant),
+                                                );
+                                            });
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if m3_filled_button(ui, p, "Pair", true)
+                                                        .clicked()
+                                                    {
+                                                        let addr = dev.address.clone();
+                                                        let ctrl = Arc::clone(&self.controller);
+                                                        self.runtime.spawn(async move {
+                                                            if let Err(err) =
+                                                                ctrl.pair_device(&addr).await
+                                                            {
+                                                                ctrl.set_error(Some(
+                                                                    err.to_string(),
+                                                                ));
+                                                            }
+                                                        });
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    }
+                                });
+                        }
+                    });
+            });
     }
 
     fn render_active_transfer_card(&self, ui: &mut egui::Ui, p: &M3Palette, tx: &TransferProgress) {
-        m3_card(ui, p, |ui| {
+        m3_tinted_card(ui, p.glass_tint_blue, p.glass_tint_blue_border, |ui| {
             let (dir_label, icon) = match tx.direction {
                 TransferDirection::Send => ("Sending file", M3Icon::Upload),
                 TransferDirection::Receive => ("Receiving file", M3Icon::Download),
@@ -242,7 +461,7 @@ impl BleConnectWindow {
             };
 
             ui.horizontal(|ui| {
-                m3_icon_badge(ui, icon, p.primary_container, p.on_primary_container, 40.0);
+                m3_icon_badge(ui, icon, p.primary_container, p.on_primary_container, 38.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(RichText::new(&tx.name).strong().size(15.0));
@@ -271,91 +490,187 @@ impl BleConnectWindow {
         });
     }
 
-    fn render_overview(&mut self, ui: &mut egui::Ui, p: &M3Palette, snap: &AppSnapshot) {
+    fn render_home_bento(&mut self, ui: &mut egui::Ui, p: &M3Palette, snap: &AppSnapshot) {
         let connected = snap.connection_state == ConnectionState::Connected;
-        let (pill_bg, pill_dot, pill_fg) = Self::status_colors(snap.connection_state, p);
 
-        // Hero Connection Card
-        let (hero_fill, hero_border, badge_bg, badge_fg) = if connected {
-            (
-                p.surface_container_high,
-                p.success.linear_multiply(0.35),
-                p.success_container,
-                p.on_success_container,
-            )
-        } else {
-            (
-                p.surface_container_high,
-                p.outline_variant.linear_multiply(0.6),
-                p.primary_container,
-                p.on_primary_container,
-            )
-        };
-
-        m3_tinted_card(ui, hero_fill, hero_border, |ui| {
-            ui.horizontal(|ui| {
-                m3_icon_badge(ui, M3Icon::Bluetooth, badge_bg, badge_fg, 44.0);
-                ui.add_space(4.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    let title = snap
-                        .peer
-                        .as_ref()
-                        .map(|peer| peer.name.as_str())
-                        .unwrap_or("Waiting for phone");
-                    ui.label(RichText::new(title).strong().size(18.0).color(p.on_surface));
-                    let subtitle = snap
-                        .peer
-                        .as_ref()
-                        .map(|peer| format!("{} · Bluetooth RFCOMM v2", peer.address))
-                        .unwrap_or_else(|| {
-                            "Open BLEConnect on your paired Android phone to connect".to_string()
+        // Top Bento Row: Clipboard Sync (left) + 2x2 Quick Action Tiles (right)
+        ui.columns(2, |cols| {
+            // Left Column: Clipboard Sync Card
+            cols[0].vertical(|ui| {
+                m3_card(ui, p, |ui| {
+                    let mut clip_enabled = snap.settings.clipboard_enabled;
+                    ui.horizontal(|ui| {
+                        m3_icon_badge(
+                            ui,
+                            M3Icon::Clipboard,
+                            p.primary_container,
+                            p.on_primary_container,
+                            38.0,
+                        );
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(RichText::new("Clipboard sync").strong().size(16.0));
+                            ui.label(
+                                RichText::new(if clip_enabled {
+                                    "Seamless bidirectional sync active"
+                                } else {
+                                    "Automatic sync is paused"
+                                })
+                                .size(12.0)
+                                .color(p.on_surface_variant),
+                            );
                         });
-                    ui.label(RichText::new(subtitle).size(13.0).color(p.on_surface_variant));
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    m3_status_pill(ui, pill_bg, pill_dot, pill_fg, snap.connection_state.label());
-                    if let Some(b) = snap.peer_battery {
-                        let (b_bg, b_dot, b_fg) = if !b.charging && b.level <= 15 {
-                            (p.error_container, p.error, p.on_error_container)
-                        } else if b.charging {
-                            (p.success_container, p.success, p.on_success_container)
-                        } else {
-                            (p.secondary_container, p.primary, p.on_secondary_container)
-                        };
-                        let label = if b.charging {
-                            format!("{}% ⚡", b.level)
-                        } else {
-                            format!("{}%", b.level)
-                        };
-                        m3_status_pill(ui, b_bg, b_dot, b_fg, &label);
-                    }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if m3_switch(ui, p, &mut clip_enabled).changed() {
+                                let ctrl = Arc::clone(&self.controller);
+                                self.runtime.spawn(async move {
+                                    if let Err(err) = ctrl.toggle_clipboard(clip_enabled).await {
+                                        ctrl.set_error(Some(err.to_string()));
+                                    }
+                                });
+                            }
+                        });
+                    });
+
+                    ui.add_space(14.0);
+                    let edit = ui.add(
+                        egui::TextEdit::multiline(&mut self.clipboard_draft)
+                            .hint_text("Type or paste text to push to your phone...")
+                            .desired_rows(3)
+                            .margin(Margin::symmetric(12.0, 10.0))
+                            .desired_width(ui.available_width()),
+                    );
+                    let has_text = !self.clipboard_draft.trim().is_empty();
+                    let ctrl_enter = edit.has_focus()
+                        && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter))
+                        && connected
+                        && has_text;
+
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if m3_filled_button(ui, p, "Send to phone", connected && has_text).clicked()
+                            || ctrl_enter
+                        {
+                            self.trigger_send_clipboard();
+                        }
+                        if !connected {
+                            ui.label(
+                                RichText::new("Connect phone to send")
+                                    .size(12.0)
+                                    .color(p.on_surface_variant),
+                            );
+                        }
+                    });
                 });
             });
 
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                if m3_filled_button(ui, p, "Find phone", connected).clicked() {
-                    let ctrl = Arc::clone(&self.controller);
-                    self.runtime.spawn(async move {
-                        if let Err(err) = ctrl.find_phone().await {
-                            ctrl.set_error(Some(err.to_string()));
+            // Right Column: 2x2 Bento Quick Tiles
+            cols[1].vertical(|ui| {
+                ui.columns(2, |tile_cols| {
+                    // Tile 1: Find phone
+                    if bento_tile(
+                        &mut tile_cols[0],
+                        p,
+                        p.glass_tint_blue,
+                        p.glass_tint_blue_border,
+                        M3Icon::Bell,
+                        p.primary,
+                        "Find phone",
+                        if connected {
+                            "Ring built-in speaker"
                         } else {
-                            ctrl.set_status(Some("Find phone ring sent".into()));
-                        }
-                    });
-                }
-                if m3_tonal_button(ui, p, "Stop ring", connected).clicked() {
-                    let ctrl = Arc::clone(&self.controller);
-                    self.runtime.spawn(async move {
-                        if let Err(err) = ctrl.stop_find_phone().await {
-                            ctrl.set_error(Some(err.to_string()));
-                        }
-                    });
-                }
-                if m3_outlined_button(ui, p, "Send file", connected).clicked() {
-                    self.tab = NavTab::Files;
-                }
+                            "Phone offline"
+                        },
+                        connected,
+                    )
+                    .clicked()
+                    {
+                        let ctrl = Arc::clone(&self.controller);
+                        self.runtime.spawn(async move {
+                            if let Err(err) = ctrl.find_phone().await {
+                                ctrl.set_error(Some(err.to_string()));
+                            } else {
+                                ctrl.set_status(Some("Find phone ring sent".into()));
+                            }
+                        });
+                    }
+
+                    // Tile 2: Stop ring
+                    if bento_tile(
+                        &mut tile_cols[1],
+                        p,
+                        p.glass_fill,
+                        p.glass_border,
+                        M3Icon::Close,
+                        p.on_surface_variant,
+                        "Stop ring",
+                        "Silence phone alert",
+                        connected,
+                    )
+                    .clicked()
+                    {
+                        let ctrl = Arc::clone(&self.controller);
+                        self.runtime.spawn(async move {
+                            if let Err(err) = ctrl.stop_find_phone().await {
+                                ctrl.set_error(Some(err.to_string()));
+                            }
+                        });
+                    }
+                });
+
+                ui.add_space(10.0);
+
+                ui.columns(2, |tile_cols| {
+                    // Tile 3: Send file
+                    if bento_tile(
+                        &mut tile_cols[0],
+                        p,
+                        p.glass_fill,
+                        p.glass_border,
+                        M3Icon::Upload,
+                        p.primary,
+                        "Send file",
+                        "Drop or pick a file",
+                        true,
+                    )
+                    .clicked()
+                    {
+                        self.tab = NavTab::Files;
+                    }
+
+                    // Tile 4: Notifications toggle
+                    let notif_on = snap.settings.notifications_enabled;
+                    let (n_fill, n_border, n_fg) = if notif_on {
+                        (p.glass_tint_green, p.glass_tint_green_border, p.success)
+                    } else {
+                        (p.glass_fill, p.glass_border, p.on_surface_variant)
+                    };
+                    if bento_tile(
+                        &mut tile_cols[1],
+                        p,
+                        n_fill,
+                        n_border,
+                        M3Icon::Bell,
+                        n_fg,
+                        "Notifications",
+                        if notif_on {
+                            "Mirroring On · tap to pause"
+                        } else {
+                            "Paused · tap to enable"
+                        },
+                        true,
+                    )
+                    .clicked()
+                    {
+                        let ctrl = Arc::clone(&self.controller);
+                        let next = !notif_on;
+                        self.runtime.spawn(async move {
+                            if let Err(err) = ctrl.toggle_notifications(next).await {
+                                ctrl.set_error(Some(err.to_string()));
+                            }
+                        });
+                    }
+                });
             });
         });
 
@@ -364,60 +679,83 @@ impl BleConnectWindow {
             self.render_active_transfer_card(ui, p, tx);
         }
 
-        // Quick Clipboard Card
+        // Bottom Bento Card: Recent Activity / Transfers
         ui.add_space(12.0);
         m3_card(ui, p, |ui| {
-            let mut clip_enabled = snap.settings.clipboard_enabled;
             ui.horizontal(|ui| {
-                m3_icon_badge(
-                    ui,
-                    M3Icon::Clipboard,
-                    p.secondary_container,
-                    p.on_secondary_container,
-                    40.0,
-                );
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new("Clipboard sync").strong().size(16.0));
-                    ui.label(
-                        RichText::new(if clip_enabled {
-                            "Automatic sync is on · push text manually below"
-                        } else {
-                            "Automatic sync is paused"
-                        })
-                        .size(12.5)
-                        .color(p.on_surface_variant),
-                    );
-                });
+                ui.label(RichText::new("Recent transfers").strong().size(15.5));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if m3_switch(ui, p, &mut clip_enabled).changed() {
-                        let ctrl = Arc::clone(&self.controller);
-                        self.runtime.spawn(async move {
-                            if let Err(err) = ctrl.toggle_clipboard(clip_enabled).await {
-                                ctrl.set_error(Some(err.to_string()));
-                            }
-                        });
+                    if m3_outlined_button(ui, p, "Open Files", true).clicked() {
+                        self.tab = NavTab::Files;
                     }
                 });
             });
-
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                let edit = ui.add(
-                    egui::TextEdit::singleline(&mut self.clipboard_draft)
-                        .hint_text("Type or paste text to send to phone...")
-                        .margin(Margin::symmetric(12.0, 10.0))
-                        .desired_width((ui.available_width() - 96.0).max(120.0)),
-                );
-                let has_text = !self.clipboard_draft.trim().is_empty();
-                let enter_pressed = edit.lost_focus()
-                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
-                    && connected
-                    && has_text;
-                let clicked = m3_filled_button(ui, p, "Send", connected && has_text).clicked();
-                if enter_pressed || clicked {
-                    self.trigger_send_clipboard();
+            ui.add_space(8.0);
+            if snap.recent_transfers.is_empty() {
+                ui.horizontal(|ui| {
+                    m3_icon(ui, M3Icon::FolderOpen, 18.0, p.on_surface_variant);
+                    ui.label(
+                        RichText::new(
+                            "No transfers yet. Drop a file anywhere onto this window to send it.",
+                        )
+                        .size(13.0)
+                        .color(p.on_surface_variant),
+                    );
+                });
+            } else {
+                for (idx, item) in snap.recent_transfers.iter().take(4).enumerate() {
+                    if idx > 0 {
+                        ui.add_space(6.0);
+                        m3_divider(ui, p);
+                        ui.add_space(6.0);
+                    }
+                    self.render_transfer_row(ui, p, item);
                 }
+            }
+        });
+    }
+
+    fn render_transfer_row(&self, ui: &mut egui::Ui, p: &M3Palette, item: &TransferProgress) {
+        ui.horizontal(|ui| {
+            let (icon, dir_text) = match item.direction {
+                TransferDirection::Send => (M3Icon::Upload, "Sent"),
+                TransferDirection::Receive => (M3Icon::Download, "Received"),
+            };
+            m3_icon_badge(ui, icon, p.glass_fill_strong, p.primary, 32.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(RichText::new(&item.name).strong().size(13.5));
+                ui.label(
+                    RichText::new(format!("{dir_text} · {}", format_bytes(item.total_bytes)))
+                        .size(12.0)
+                        .color(p.on_surface_variant),
+                );
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let (bg, dot, fg, label) = match item.phase {
+                    TransferPhase::Completed => (
+                        p.success_container,
+                        p.success,
+                        p.on_success_container,
+                        "Done",
+                    ),
+                    TransferPhase::Failed => {
+                        (p.error_container, p.error, p.on_error_container, "Failed")
+                    }
+                    TransferPhase::Cancelled => (
+                        p.secondary_container,
+                        p.outline,
+                        p.on_secondary_container,
+                        "Canceled",
+                    ),
+                    _ => (
+                        p.primary_container,
+                        p.primary,
+                        p.on_primary_container,
+                        "Active",
+                    ),
+                };
+                m3_status_pill(ui, bg, dot, fg, label);
             });
         });
     }
@@ -430,16 +768,16 @@ impl BleConnectWindow {
                     M3Icon::Commands,
                     p.primary_container,
                     p.on_primary_container,
-                    40.0,
+                    38.0,
                 );
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new("Add custom command").strong().size(16.0));
+                    ui.label(RichText::new("Add custom PC command").strong().size(16.0));
                     ui.label(
                         RichText::new(
-                            "Commands are stored strictly on this PC; only names & IDs sync to your phone",
+                            "Commands stay strictly on this PC; only names & IDs sync to your phone & Quick Settings tiles",
                         )
-                        .size(12.5)
+                        .size(12.0)
                         .color(p.on_surface_variant),
                     );
                 });
@@ -450,14 +788,14 @@ impl BleConnectWindow {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.cmd_name_draft)
                         .hint_text("Name (e.g. Lock screen)")
-                        .margin(Margin::symmetric(12.0, 10.0))
-                        .desired_width(180.0),
+                        .margin(Margin::symmetric(12.0, 9.0))
+                        .desired_width(190.0),
                 );
                 ui.add(
                     egui::TextEdit::singleline(&mut self.cmd_shell_draft)
                         .hint_text("Shell command (e.g. systemctl poweroff)")
-                        .margin(Margin::symmetric(12.0, 10.0))
-                        .desired_width((ui.available_width() - 96.0).max(140.0)),
+                        .margin(Margin::symmetric(12.0, 9.0))
+                        .desired_width((ui.available_width() - 96.0).max(160.0)),
                 );
                 let can_add = !self.cmd_name_draft.trim().is_empty()
                     && !self.cmd_shell_draft.trim().is_empty();
@@ -549,14 +887,14 @@ impl BleConnectWindow {
                     M3Icon::Upload,
                     p.primary_container,
                     p.on_primary_container,
-                    40.0,
+                    38.0,
                 );
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(RichText::new("Send file to phone").strong().size(16.0));
                     ui.label(
-                        RichText::new("Choose a file or drag and drop one onto this window")
-                            .size(12.5)
+                        RichText::new("Choose a file or drag and drop one anywhere onto this window")
+                            .size(12.0)
                             .color(p.on_surface_variant),
                     );
                 });
@@ -567,8 +905,8 @@ impl BleConnectWindow {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.file_path_draft)
                         .hint_text("/path/to/file")
-                        .margin(Margin::symmetric(12.0, 10.0))
-                        .desired_width((ui.available_width() - 196.0).max(120.0)),
+                        .margin(Margin::symmetric(12.0, 9.0))
+                        .desired_width((ui.available_width() - 196.0).max(160.0)),
                 );
                 let browse_label = if self.picking_file { "Opening..." } else { "Browse" };
                 if m3_outlined_button(ui, p, browse_label, !self.picking_file).clicked() {
@@ -628,7 +966,7 @@ impl BleConnectWindow {
             ui.add_space(8.0);
             if snap.recent_transfers.is_empty() {
                 ui.horizontal(|ui| {
-                    m3_icon(ui, M3Icon::FolderOpen, 20.0, p.on_surface_variant);
+                    m3_icon(ui, M3Icon::FolderOpen, 18.0, p.on_surface_variant);
                     ui.label(
                         RichText::new("No transfers yet in this session.")
                             .size(13.0)
@@ -642,198 +980,7 @@ impl BleConnectWindow {
                         m3_divider(ui, p);
                         ui.add_space(6.0);
                     }
-                    ui.horizontal(|ui| {
-                        let (icon, dir_text) = match item.direction {
-                            TransferDirection::Send => (M3Icon::Upload, "Sent"),
-                            TransferDirection::Receive => (M3Icon::Download, "Received"),
-                        };
-                        m3_icon_badge(
-                            ui,
-                            icon,
-                            p.surface_container_high,
-                            p.primary,
-                            34.0,
-                        );
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.label(RichText::new(&item.name).strong().size(13.5));
-                            ui.label(
-                                RichText::new(format!(
-                                    "{dir_text} · {}",
-                                    format_bytes(item.total_bytes)
-                                ))
-                                .size(12.0)
-                                .color(p.on_surface_variant),
-                            );
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let (bg, dot, fg, label) = match item.phase {
-                                TransferPhase::Completed => (
-                                    p.success_container,
-                                    p.success,
-                                    p.on_success_container,
-                                    "Completed",
-                                ),
-                                TransferPhase::Failed => {
-                                    (p.error_container, p.error, p.on_error_container, "Failed")
-                                }
-                                TransferPhase::Cancelled => (
-                                    p.secondary_container,
-                                    p.outline,
-                                    p.on_secondary_container,
-                                    "Canceled",
-                                ),
-                                _ => (
-                                    p.primary_container,
-                                    p.primary,
-                                    p.on_primary_container,
-                                    "Active",
-                                ),
-                            };
-                            m3_status_pill(ui, bg, dot, fg, label);
-                        });
-                    });
-                }
-            }
-        });
-    }
-
-    fn render_devices(&mut self, ui: &mut egui::Ui, p: &M3Palette, snap: &AppSnapshot) {
-        let active_addr = snap.peer.as_ref().map(|peer| peer.address.as_str());
-
-        m3_card(ui, p, |ui| {
-            ui.horizontal(|ui| {
-                m3_icon_badge(
-                    ui,
-                    M3Icon::Devices,
-                    p.primary_container,
-                    p.on_primary_container,
-                    40.0,
-                );
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new("Trusted devices").strong().size(16.0));
-                    ui.label(
-                        RichText::new("Only trusted Bluetooth phones can connect over RFCOMM")
-                            .size(12.5)
-                            .color(p.on_surface_variant),
-                    );
-                });
-            });
-
-            ui.add_space(12.0);
-            if snap.trusted_devices.is_empty() {
-                ui.label(
-                    RichText::new("No trusted devices yet. Scan below or run `bleconnect pair`.")
-                        .size(13.0)
-                        .color(p.on_surface_variant),
-                );
-            } else {
-                for (idx, peer) in snap.trusted_devices.iter().enumerate() {
-                    if idx > 0 {
-                        ui.add_space(6.0);
-                        m3_divider(ui, p);
-                        ui.add_space(6.0);
-                    }
-                    let is_active = active_addr
-                        .map(|a| a.eq_ignore_ascii_case(&peer.address))
-                        .unwrap_or(false)
-                        && snap.connection_state == ConnectionState::Connected;
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.label(RichText::new(&peer.name).strong().size(14.5));
-                            ui.label(
-                                RichText::new(&peer.address)
-                                    .size(12.0)
-                                    .color(p.on_surface_variant),
-                            );
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if m3_outlined_button(ui, p, "Forget", true).clicked() {
-                                let addr = peer.address.clone();
-                                let ctrl = Arc::clone(&self.controller);
-                                self.runtime.spawn(async move {
-                                    if let Err(err) = ctrl.forget_device(&addr).await {
-                                        ctrl.set_error(Some(err.to_string()));
-                                    }
-                                });
-                            }
-                            if is_active {
-                                m3_status_pill(
-                                    ui,
-                                    p.success_container,
-                                    p.success,
-                                    p.on_success_container,
-                                    "Connected",
-                                );
-                            }
-                        });
-                    });
-                }
-            }
-        });
-
-        ui.add_space(12.0);
-        m3_card(ui, p, |ui| {
-            ui.horizontal(|ui| {
-                m3_icon_badge(
-                    ui,
-                    M3Icon::Refresh,
-                    p.secondary_container,
-                    p.on_secondary_container,
-                    40.0,
-                );
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new("Discover nearby devices").strong().size(16.0));
-                    ui.label(
-                        RichText::new("Scan for Bluetooth devices in pairing mode")
-                            .size(12.5)
-                            .color(p.on_surface_variant),
-                    );
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = if snap.discovering { "Scanning..." } else { "Scan" };
-                    if m3_tonal_button(ui, p, label, !snap.discovering).clicked() {
-                        let ctrl = Arc::clone(&self.controller);
-                        self.runtime.spawn(async move {
-                            let _ = ctrl.discover_devices(6.0).await;
-                        });
-                    }
-                });
-            });
-
-            if !snap.discovered_devices.is_empty() {
-                ui.add_space(12.0);
-                for (idx, dev) in snap.discovered_devices.iter().enumerate() {
-                    if idx > 0 {
-                        ui.add_space(6.0);
-                        m3_divider(ui, p);
-                        ui.add_space(6.0);
-                    }
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
-                            ui.label(RichText::new(&dev.name).strong().size(14.0));
-                            ui.label(
-                                RichText::new(&dev.address)
-                                    .size(12.0)
-                                    .color(p.on_surface_variant),
-                            );
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if m3_filled_button(ui, p, "Pair & Trust", true).clicked() {
-                                let addr = dev.address.clone();
-                                let ctrl = Arc::clone(&self.controller);
-                                self.runtime.spawn(async move {
-                                    if let Err(err) = ctrl.pair_device(&addr).await {
-                                        ctrl.set_error(Some(err.to_string()));
-                                    }
-                                });
-                            }
-                        });
-                    });
+                    self.render_transfer_row(ui, p, item);
                 }
             }
         });
@@ -967,7 +1114,7 @@ impl BleConnectWindow {
                     ui.spacing_mut().item_spacing.y = 1.0;
                     ui.label(RichText::new("Dark theme").strong().size(14.0));
                     ui.label(
-                        RichText::new("Material Design 3 tonal palette matching Android")
+                        RichText::new("Liquid Glass dark palette matching Android")
                             .size(12.0)
                             .color(p.on_surface_variant),
                     );
@@ -985,15 +1132,15 @@ impl BleConnectWindow {
             ui.label(RichText::new("Storage").strong().size(16.0));
             ui.label(
                 RichText::new("Files received from your phone are saved here")
-                    .size(12.5)
+                    .size(12.0)
                     .color(p.on_surface_variant),
             );
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.download_dir_draft)
-                        .margin(Margin::symmetric(12.0, 10.0))
-                        .desired_width((ui.available_width() - 96.0).max(120.0)),
+                        .margin(Margin::symmetric(12.0, 9.0))
+                        .desired_width((ui.available_width() - 96.0).max(160.0)),
                 );
                 let trimmed_dir = self.download_dir_draft.trim();
                 let can_save_dir =
@@ -1021,7 +1168,7 @@ impl BleConnectWindow {
                     M3Icon::Clipboard,
                     p.primary_container,
                     p.on_primary_container,
-                    40.0,
+                    38.0,
                 );
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
@@ -1034,7 +1181,7 @@ impl BleConnectWindow {
                         RichText::new(
                             "Grant READ_LOGS & Overlay once via built-in Rust ADB (no external adb needed)",
                         )
-                        .size(12.5)
+                        .size(12.0)
                         .color(p.on_surface_variant),
                     );
                 });
@@ -1066,7 +1213,7 @@ impl BleConnectWindow {
 
             ui.label(
                 RichText::new("Or grant over Wi-Fi / ADB TCP (IP:PORT):")
-                    .size(12.5)
+                    .size(12.0)
                     .color(p.on_surface_variant),
             );
             ui.add_space(6.0);
@@ -1074,8 +1221,8 @@ impl BleConnectWindow {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.adb_tcp_draft)
                         .hint_text("192.168.1.50:5555")
-                        .margin(Margin::symmetric(12.0, 10.0))
-                        .desired_width((ui.available_width() - 148.0).max(120.0)),
+                        .margin(Margin::symmetric(12.0, 9.0))
+                        .desired_width((ui.available_width() - 148.0).max(160.0)),
                 );
                 if m3_tonal_button(
                     ui,
@@ -1098,14 +1245,14 @@ impl BleConnectWindow {
     fn render_banner(
         &self,
         ui: &mut egui::Ui,
-        bg: egui::Color32,
-        fg: egui::Color32,
+        bg: Color32,
+        fg: Color32,
         text: &str,
         is_error: bool,
     ) {
         Frame::none()
             .fill(bg)
-            .rounding(Rounding::same(14.0))
+            .rounding(Rounding::same(16.0))
             .inner_margin(Margin::symmetric(14.0, 10.0))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -1173,6 +1320,7 @@ impl eframe::App for BleConnectWindow {
         if let Some(first) = dropped.into_iter().next() {
             self.file_path_draft = first.display().to_string();
             self.tab = NavTab::Files;
+            self.device_popover_open = false;
             self.controller
                 .set_status(Some(format!("Selected file: {}", first.display())));
         }
@@ -1184,42 +1332,15 @@ impl eframe::App for BleConnectWindow {
         }
         let palette = self.cached_palette.unwrap();
 
-        egui::SidePanel::left("m3_nav_rail")
-            .resizable(false)
-            .exact_width(196.0)
-            .frame(
-                Frame::none()
-                    .fill(palette.surface_container_low)
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        palette.outline_variant.linear_multiply(0.5),
-                    ))
-                    .inner_margin(Margin::same(14.0)),
-            )
-            .show(ctx, |ui| {
-                self.render_nav_rail(ui, &palette, &snap);
-            });
-
         egui::CentralPanel::default()
-            .frame(
-                Frame::none()
-                    .fill(palette.surface)
-                    .inner_margin(Margin::symmetric(24.0, 20.0)),
-            )
+            .frame(Frame::none().inner_margin(Margin::symmetric(22.0, 18.0)))
             .show(ctx, |ui| {
-                // Consistent M3 Page Header
-                ui.label(
-                    RichText::new(self.tab.title())
-                        .strong()
-                        .size(24.0)
-                        .color(palette.on_surface),
-                );
-                ui.label(
-                    RichText::new(self.tab.subtitle())
-                        .size(13.0)
-                        .color(palette.on_surface_variant),
-                );
-                ui.add_space(14.0);
+                // Paint full-window Liquid Glass gradient + ambient glow backdrop
+                let full_rect = ctx.screen_rect();
+                paint_glass_backdrop(ui.painter(), full_rect, &palette);
+
+                self.render_top_glass_bar(ui, &palette, &snap);
+                ui.add_space(16.0);
 
                 if let Some(ref err) = snap.last_error {
                     self.render_banner(
@@ -1242,18 +1363,17 @@ impl eframe::App for BleConnectWindow {
                 }
 
                 egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
-                    NavTab::Overview => self.render_overview(ui, &palette, &snap),
-                    NavTab::Commands => self.render_commands(ui, &palette, &snap),
+                    NavTab::Home => self.render_home_bento(ui, &palette, &snap),
                     NavTab::Files => self.render_files(ui, &palette, &snap),
-                    NavTab::Devices => self.render_devices(ui, &palette, &snap),
+                    NavTab::Commands => self.render_commands(ui, &palette, &snap),
                     NavTab::Settings => self.render_settings(ui, &palette, &snap),
                 });
             });
+
+        self.render_device_popover(ctx, &palette, &snap);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // Unmap the Wayland surface while it is still guaranteed live (before
-        // `winit` drops `Window` on `run_native` return).
         #[cfg(target_os = "linux")]
         {
             let display_ptr = self.wl_display.load(std::sync::atomic::Ordering::SeqCst);
@@ -1314,7 +1434,6 @@ fn pick_file_dialog() -> Option<String> {
                             return Some(s);
                         }
                     }
-                    // User cancelled an installed dialog; do not spawn the fallback dialog.
                     return None;
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
@@ -1325,8 +1444,8 @@ fn pick_file_dialog() -> Option<String> {
     }
 }
 
-/// Open the Material 3 `egui` window on the caller thread, reusing `eframe`'s
-/// thread-local `winit::EventLoop` across open/close cycles.
+/// Open the Liquid Glass Bento `egui` window on the caller thread, reusing
+/// `eframe`'s thread-local `winit::EventLoop` across open/close cycles.
 ///
 /// Pattern: Single-Thread Reused EventLoop + Wayland `on_exit` Unmap
 /// Where: crates/bleconnect-desktop/src/settings_window.rs
@@ -1367,8 +1486,8 @@ pub fn run_settings_window(
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([760.0, 540.0])
-            .with_min_inner_size([620.0, 440.0])
+            .with_inner_size([920.0, 640.0])
+            .with_min_inner_size([720.0, 500.0])
             .with_title("BLEConnect"),
         run_and_return: true,
         ..Default::default()
@@ -1378,8 +1497,6 @@ pub fn run_settings_window(
         "BLEConnect",
         options,
         Box::new(move |cc| {
-            // Event-driven repaint watcher: wakes egui immediately on state,
-            // focus, or shutdown changes without 250ms idle polling.
             let egui_ctx = cc.egui_ctx.clone();
             let mut snap_sub = ctrl_watch.subscribe();
             rt_watch.spawn(async move {

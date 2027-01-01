@@ -183,8 +183,13 @@ impl BleConnectWindow {
                     ui.add_space(16.0);
 
                     // Center-left: 4-tab segmented pill bar
+                    let seg_bg = if p.dark {
+                        Color32::from_rgba_unmultiplied(12, 16, 24, 150)
+                    } else {
+                        Color32::from_rgba_unmultiplied(226, 233, 248, 170)
+                    };
                     Frame::none()
-                        .fill(p.glass_fill)
+                        .fill(seg_bg)
                         .stroke(Stroke::new(1.0_f32, p.glass_border))
                         .rounding(Rounding::same(20.0))
                         .inner_margin(Margin::same(3.0))
@@ -216,11 +221,11 @@ impl BleConnectWindow {
                         };
                         let label = match (&snap.peer, snap.peer_battery) {
                             (Some(peer), Some(b)) if b.charging => {
-                                format!("{} · {}% ⚡ ▾", peer.name, b.level)
+                                format!("{} · {}%+", peer.name, b.level)
                             }
-                            (Some(peer), Some(b)) => format!("{} · {}% ▾", peer.name, b.level),
-                            (Some(peer), None) => format!("{} ▾", peer.name),
-                            (None, _) => format!("{} ▾", snap.connection_state.label()),
+                            (Some(peer), Some(b)) => format!("{} · {}%", peer.name, b.level),
+                            (Some(peer), None) => peer.name.clone(),
+                            (None, _) => snap.connection_state.label().to_string(),
                         };
                         if glass_device_pill(ui, bg, border, dot, fg, &label).clicked() {
                             self.device_popover_open = !self.device_popover_open;

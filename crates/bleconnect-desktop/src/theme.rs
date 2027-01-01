@@ -45,36 +45,36 @@ impl M3Palette {
     pub fn dark() -> Self {
         Self {
             dark: true,
-            canvas_top: Color32::from_rgb(29, 36, 50),
-            canvas_bottom: Color32::from_rgb(11, 13, 18),
-            glow_primary: Color32::from_rgba_unmultiplied(40, 71, 119, 44),
-            glow_accent: Color32::from_rgba_unmultiplied(170, 199, 255, 22),
-            surface: Color32::from_rgb(14, 17, 24),
-            surface_container_low: Color32::from_rgb(20, 24, 33),
-            surface_container_highest: Color32::from_rgb(45, 52, 68),
-            glass_fill: Color32::from_rgba_unmultiplied(255, 255, 255, 14),
-            glass_fill_strong: Color32::from_rgba_unmultiplied(255, 255, 255, 24),
-            glass_fill_hover: Color32::from_rgba_unmultiplied(255, 255, 255, 34),
-            glass_border: Color32::from_rgba_unmultiplied(255, 255, 255, 32),
-            glass_border_strong: Color32::from_rgba_unmultiplied(255, 255, 255, 52),
-            glass_tint_blue: Color32::from_rgba_unmultiplied(40, 71, 119, 78),
-            glass_tint_blue_border: Color32::from_rgba_unmultiplied(170, 199, 255, 62),
-            glass_tint_green: Color32::from_rgba_unmultiplied(24, 82, 48, 86),
-            glass_tint_green_border: Color32::from_rgba_unmultiplied(183, 243, 199, 58),
+            canvas_top: Color32::from_rgb(24, 30, 44),
+            canvas_bottom: Color32::from_rgb(10, 12, 18),
+            glow_primary: Color32::from_rgba_unmultiplied(46, 86, 152, 85),
+            glow_accent: Color32::from_rgba_unmultiplied(92, 136, 214, 48),
+            surface: Color32::from_rgb(13, 16, 23),
+            surface_container_low: Color32::from_rgb(19, 23, 33),
+            surface_container_highest: Color32::from_rgb(36, 43, 58),
+            glass_fill: Color32::from_rgba_unmultiplied(24, 30, 44, 188),
+            glass_fill_strong: Color32::from_rgba_unmultiplied(40, 50, 72, 215),
+            glass_fill_hover: Color32::from_rgba_unmultiplied(52, 65, 92, 225),
+            glass_border: Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+            glass_border_strong: Color32::from_rgba_unmultiplied(255, 255, 255, 48),
+            glass_tint_blue: Color32::from_rgba_unmultiplied(30, 52, 88, 195),
+            glass_tint_blue_border: Color32::from_rgba_unmultiplied(130, 174, 248, 72),
+            glass_tint_green: Color32::from_rgba_unmultiplied(20, 66, 40, 195),
+            glass_tint_green_border: Color32::from_rgba_unmultiplied(111, 227, 150, 72),
             primary: Color32::from_rgb(170, 199, 255),
             on_primary: Color32::from_rgb(11, 26, 51),
-            primary_container: Color32::from_rgb(40, 71, 119),
-            on_primary_container: Color32::from_rgb(214, 227, 255),
-            secondary_container: Color32::from_rgb(48, 57, 74),
-            on_secondary_container: Color32::from_rgb(222, 230, 248),
+            primary_container: Color32::from_rgb(38, 66, 112),
+            on_primary_container: Color32::from_rgb(218, 230, 255),
+            secondary_container: Color32::from_rgb(44, 54, 74),
+            on_secondary_container: Color32::from_rgb(226, 233, 250),
             on_surface: Color32::from_rgb(240, 243, 250),
-            on_surface_variant: Color32::from_rgb(168, 176, 194),
-            outline: Color32::from_rgb(122, 130, 148),
+            on_surface_variant: Color32::from_rgb(164, 174, 194),
+            outline: Color32::from_rgb(112, 122, 142),
             error: Color32::from_rgb(255, 180, 171),
-            error_container: Color32::from_rgb(112, 24, 28),
+            error_container: Color32::from_rgb(104, 24, 28),
             on_error_container: Color32::from_rgb(255, 218, 214),
             success: Color32::from_rgb(111, 227, 150),
-            success_container: Color32::from_rgba_unmultiplied(24, 82, 48, 178),
+            success_container: Color32::from_rgba_unmultiplied(22, 74, 44, 215),
             on_success_container: Color32::from_rgb(183, 243, 199),
         }
     }
@@ -170,7 +170,24 @@ pub fn apply_m3_theme(ctx: &egui::Context, dark: bool) -> M3Palette {
     p
 }
 
-/// Paints the Liquid Glass vertical gradient canvas and soft ambient glows.
+/// Paints a smooth radial gradient circle using a vertex-colored triangle fan
+/// (no hard ring edges).
+fn paint_radial_glow(painter: &egui::Painter, center: Pos2, radius: f32, center_color: Color32) {
+    const SEGMENTS: usize = 40;
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(center, center_color);
+    for i in 0..=SEGMENTS {
+        let angle = (i as f32) * std::f32::consts::TAU / (SEGMENTS as f32);
+        let p = pos2(center.x + angle.cos() * radius, center.y + angle.sin() * radius);
+        mesh.colored_vertex(p, Color32::TRANSPARENT);
+    }
+    for i in 1..=SEGMENTS {
+        mesh.add_triangle(0, i as u32, (i + 1) as u32);
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Paints the Liquid Glass vertical gradient canvas and smooth ambient glows.
 pub fn paint_glass_backdrop(painter: &egui::Painter, rect: Rect, p: &M3Palette) {
     let mut mesh = Mesh::default();
     mesh.colored_vertex(rect.left_top(), p.canvas_top);
@@ -181,27 +198,21 @@ pub fn paint_glass_backdrop(painter: &egui::Painter, rect: Rect, p: &M3Palette) 
     mesh.add_triangle(0, 2, 3);
     painter.add(Shape::mesh(mesh));
 
-    // Soft concentric circles approximate radial ambient glow without shaders.
-    let top_center = pos2(rect.left() + rect.width() * 0.16, rect.top() + 70.0);
-    for (scale, alpha_mul) in [(1.0_f32, 0.28_f32), (0.68, 0.36), (0.4, 0.45)] {
-        painter.circle_filled(
-            top_center,
-            240.0 * scale,
-            p.glow_primary.linear_multiply(alpha_mul),
-        );
-    }
-
-    let bottom_center = pos2(
-        rect.right() - rect.width() * 0.14,
-        rect.bottom() - rect.height() * 0.18,
+    paint_radial_glow(
+        painter,
+        pos2(rect.left() + rect.width() * 0.14, rect.top() + 50.0),
+        340.0,
+        p.glow_primary,
     );
-    for (scale, alpha_mul) in [(1.0_f32, 0.26_f32), (0.65, 0.34), (0.38, 0.42)] {
-        painter.circle_filled(
-            bottom_center,
-            220.0 * scale,
-            p.glow_accent.linear_multiply(alpha_mul),
-        );
-    }
+    paint_radial_glow(
+        painter,
+        pos2(
+            rect.right() - rect.width() * 0.12,
+            rect.bottom() - rect.height() * 0.14,
+        ),
+        320.0,
+        p.glow_accent,
+    );
 }
 
 /// Shared Material Symbols-inspired geometric icon set painted on a 24x24 grid.
@@ -451,7 +462,7 @@ pub fn bento_tile(
     subtitle: &str,
     enabled: bool,
 ) -> egui::Response {
-    let desired = vec2(ui.available_width(), 92.0);
+    let desired = vec2(ui.available_width(), 96.0);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(desired, sense);
     if ui.is_rect_visible(rect) {
@@ -542,7 +553,7 @@ pub fn glass_tab_pill(
     response
 }
 
-/// Clickable device status pill in the top glass bar.
+/// Clickable device status pill in the top glass bar with a vector chevron.
 pub fn glass_device_pill(
     ui: &mut egui::Ui,
     bg: Color32,
@@ -554,11 +565,11 @@ pub fn glass_device_pill(
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_string(), egui::FontId::proportional(12.5), fg);
-    let desired = vec2(galley.size().x + 36.0, 34.0);
+    let desired = vec2(galley.size().x + 46.0, 34.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click());
     if ui.is_rect_visible(rect) {
         let fill = if response.hovered() {
-            bg.linear_multiply(1.18)
+            bg.linear_multiply(1.15)
         } else {
             bg
         };
@@ -571,6 +582,18 @@ pub fn glass_device_pill(
             galley,
             fg,
         );
+        // Vector down-chevron (avoids missing Unicode glyph in built-in egui font)
+        let cx = rect.right() - 14.0;
+        let cy = rect.center().y;
+        let chevron = Stroke::new(1.5_f32, fg.linear_multiply(0.85));
+        ui.painter().add(Shape::line(
+            vec![
+                pos2(cx - 3.5, cy - 1.5),
+                pos2(cx, cy + 2.0),
+                pos2(cx + 3.5, cy - 1.5),
+            ],
+            chevron,
+        ));
     }
     response
 }

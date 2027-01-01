@@ -45,22 +45,22 @@ impl M3Palette {
     pub fn dark() -> Self {
         Self {
             dark: true,
-            canvas_top: Color32::from_rgb(20, 27, 42),
-            canvas_bottom: Color32::from_rgb(8, 10, 16),
-            glow_primary: Color32::from_rgba_unmultiplied(56, 114, 214, 128),
-            glow_accent: Color32::from_rgba_unmultiplied(110, 164, 255, 76),
+            canvas_top: Color32::from_rgb(20, 26, 38),
+            canvas_bottom: Color32::from_rgb(10, 12, 18),
+            glow_primary: Color32::from_rgba_unmultiplied(48, 92, 170, 68),
+            glow_accent: Color32::from_rgba_unmultiplied(96, 144, 224, 42),
             surface: Color32::from_rgb(12, 15, 22),
             surface_container_low: Color32::from_rgb(19, 23, 33),
             surface_container_highest: Color32::from_rgb(36, 43, 58),
-            glass_fill: Color32::from_rgba_unmultiplied(24, 32, 48, 145),
-            glass_fill_strong: Color32::from_rgba_unmultiplied(44, 58, 86, 185),
-            glass_fill_hover: Color32::from_rgba_unmultiplied(58, 76, 112, 205),
-            glass_border: Color32::from_rgba_unmultiplied(255, 255, 255, 34),
-            glass_border_strong: Color32::from_rgba_unmultiplied(255, 255, 255, 74),
-            glass_tint_blue: Color32::from_rgba_unmultiplied(32, 60, 108, 155),
-            glass_tint_blue_border: Color32::from_rgba_unmultiplied(150, 192, 255, 92),
-            glass_tint_green: Color32::from_rgba_unmultiplied(20, 74, 44, 155),
-            glass_tint_green_border: Color32::from_rgba_unmultiplied(125, 238, 164, 92),
+            glass_fill: Color32::from_rgba_unmultiplied(26, 34, 50, 155),
+            glass_fill_strong: Color32::from_rgba_unmultiplied(44, 56, 82, 195),
+            glass_fill_hover: Color32::from_rgba_unmultiplied(56, 72, 104, 210),
+            glass_border: Color32::from_rgba_unmultiplied(255, 255, 255, 30),
+            glass_border_strong: Color32::from_rgba_unmultiplied(255, 255, 255, 58),
+            glass_tint_blue: Color32::from_rgba_unmultiplied(30, 56, 98, 165),
+            glass_tint_blue_border: Color32::from_rgba_unmultiplied(136, 180, 252, 74),
+            glass_tint_green: Color32::from_rgba_unmultiplied(20, 68, 42, 165),
+            glass_tint_green_border: Color32::from_rgba_unmultiplied(111, 227, 150, 74),
             primary: Color32::from_rgb(170, 199, 255),
             on_primary: Color32::from_rgb(11, 26, 51),
             primary_container: Color32::from_rgb(38, 66, 112),
@@ -200,29 +200,23 @@ pub fn paint_glass_backdrop(painter: &egui::Painter, rect: Rect, p: &M3Palette) 
 
     paint_radial_glow(
         painter,
-        pos2(rect.left() + rect.width() * 0.16, rect.top() + 80.0),
-        380.0,
+        pos2(rect.left() + rect.width() * 0.14, rect.top() + 90.0),
+        440.0,
         p.glow_primary,
     );
     paint_radial_glow(
         painter,
-        pos2(rect.left() + rect.width() * 0.52, rect.top() + rect.height() * 0.34),
-        290.0,
-        p.glow_accent,
-    );
-    paint_radial_glow(
-        painter,
         pos2(
-            rect.right() - rect.width() * 0.14,
-            rect.bottom() - rect.height() * 0.16,
+            rect.right() - rect.width() * 0.16,
+            rect.bottom() - rect.height() * 0.18,
         ),
-        360.0,
-        p.glow_primary.linear_multiply(0.85),
+        420.0,
+        p.glow_accent,
     );
 }
 
-/// Paints a Liquid Glass specular sheen + top-edge light refraction + soft drop
-/// shadow onto any rounded glass container rect.
+/// Paints a clean frosted glass surface using strictly rounded primitives
+/// (soft drop shadow + translucent fill + double specular rim — no boxy sheen).
 pub fn paint_glass_surface(
     painter: &egui::Painter,
     rect: Rect,
@@ -231,53 +225,28 @@ pub fn paint_glass_surface(
     border: Color32,
     dark: bool,
 ) {
-    // 1. Soft floating elevation shadow
     let shadow_color = if dark {
-        Color32::from_rgba_unmultiplied(0, 0, 0, 72)
+        Color32::from_rgba_unmultiplied(0, 0, 0, 48)
     } else {
-        Color32::from_rgba_unmultiplied(22, 38, 72, 24)
+        Color32::from_rgba_unmultiplied(22, 38, 72, 18)
     };
-    let shadow_rect = rect.translate(vec2(0.0, 6.0)).expand(2.0);
-    painter.rect_filled(shadow_rect, Rounding::same(radius + 2.0), shadow_color);
-
-    // 2. Translucent tinted glass body
-    painter.rect_filled(rect, Rounding::same(radius), fill);
-
-    // 3. Top-to-bottom specular frosted sheen (simulates angled light refraction)
-    let sheen_top = if dark {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 24)
-    } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 110)
-    };
-    let sheen_height = (rect.height() * 0.42).min(56.0);
-    let sheen_rect = Rect::from_min_size(rect.min, vec2(rect.width(), sheen_height));
-    let clipped = painter.with_clip_rect(rect);
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(sheen_rect.left_top(), sheen_top);
-    mesh.colored_vertex(sheen_rect.right_top(), sheen_top.linear_multiply(0.6));
-    mesh.colored_vertex(sheen_rect.right_bottom(), Color32::TRANSPARENT);
-    mesh.colored_vertex(sheen_rect.left_bottom(), Color32::TRANSPARENT);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    clipped.add(Shape::mesh(mesh));
-
-    // 4. Outer 1px glass rim stroke
-    painter.rect_stroke(rect, Rounding::same(radius), Stroke::new(1.0_f32, border));
-
-    // 5. Crisp top specular highlight line (refraction catch-light)
-    let highlight = if dark {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 76)
-    } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 210)
-    };
-    let inset = radius.min(rect.width() * 0.25);
-    painter.line_segment(
-        [
-            pos2(rect.left() + inset, rect.top() + 1.0),
-            pos2(rect.right() - inset, rect.top() + 1.0),
-        ],
-        Stroke::new(1.0_f32, highlight),
+    painter.rect_filled(
+        rect.translate(vec2(0.0, 4.0)).expand(1.0),
+        Rounding::same(radius + 1.0),
+        shadow_color,
     );
+    painter.rect_filled(rect, Rounding::same(radius), fill);
+    let inner_rim = if dark {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 14)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 120)
+    };
+    painter.rect_stroke(
+        rect.shrink(1.0),
+        Rounding::same((radius - 1.0).max(0.0)),
+        Stroke::new(1.0_f32, inner_rim),
+    );
+    painter.rect_stroke(rect, Rounding::same(radius), Stroke::new(1.0_f32, border));
 }
 
 /// Shared Material Symbols-inspired geometric icon set painted on a 24x24 grid.
@@ -505,53 +474,30 @@ pub fn m3_tinted_card(
             add_contents(ui);
         });
     let rect = inner.response.rect;
-    // Replace placeholder with the Liquid Glass layered surface behind the card contents.
-    let mut shapes = Vec::with_capacity(6);
     let shadow_color = if dark {
-        Color32::from_rgba_unmultiplied(0, 0, 0, 72)
+        Color32::from_rgba_unmultiplied(0, 0, 0, 48)
     } else {
-        Color32::from_rgba_unmultiplied(22, 38, 72, 24)
+        Color32::from_rgba_unmultiplied(22, 38, 72, 18)
     };
-    shapes.push(Shape::rect_filled(
-        rect.translate(vec2(0.0, 6.0)).expand(1.5),
-        Rounding::same(23.5),
-        shadow_color,
-    ));
-    shapes.push(Shape::rect_filled(rect, Rounding::same(22.0), fill));
-    let sheen_top = if dark {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 22)
+    let inner_rim = if dark {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 14)
     } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 110)
+        Color32::from_rgba_unmultiplied(255, 255, 255, 120)
     };
-    let sheen_rect = Rect::from_min_size(
-        pos2(rect.left() + 6.0, rect.top() + 1.0),
-        vec2((rect.width() - 12.0).max(0.0), (rect.height() * 0.36).min(48.0)),
-    );
-    let mut mesh = Mesh::default();
-    mesh.colored_vertex(sheen_rect.left_top(), sheen_top);
-    mesh.colored_vertex(sheen_rect.right_top(), sheen_top.linear_multiply(0.55));
-    mesh.colored_vertex(sheen_rect.right_bottom(), Color32::TRANSPARENT);
-    mesh.colored_vertex(sheen_rect.left_bottom(), Color32::TRANSPARENT);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    shapes.push(Shape::mesh(mesh));
-    shapes.push(Shape::rect_stroke(
-        rect,
-        Rounding::same(22.0),
-        Stroke::new(1.0_f32, border),
-    ));
-    let highlight = if dark {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 76)
-    } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, 210)
-    };
-    shapes.push(Shape::line_segment(
-        [
-            pos2(rect.left() + 20.0, rect.top() + 1.0),
-            pos2(rect.right() - 20.0, rect.top() + 1.0),
-        ],
-        Stroke::new(1.0_f32, highlight),
-    ));
+    let shapes = vec![
+        Shape::rect_filled(
+            rect.translate(vec2(0.0, 4.0)).expand(1.0),
+            Rounding::same(23.0),
+            shadow_color,
+        ),
+        Shape::rect_filled(rect, Rounding::same(22.0), fill),
+        Shape::rect_stroke(
+            rect.shrink(1.0),
+            Rounding::same(21.0),
+            Stroke::new(1.0_f32, inner_rim),
+        ),
+        Shape::rect_stroke(rect, Rounding::same(22.0), Stroke::new(1.0_f32, border)),
+    ];
     ui.painter()
         .set(where_to_put_background, Shape::Vec(shapes));
 }

@@ -10,6 +10,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,11 +22,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,27 +38,23 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -61,28 +62,31 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.bleconnect.app.AppGraph
 import org.bleconnect.app.data.SafFiles
 import org.bleconnect.app.service.BackgroundClipboardWatcher
@@ -96,128 +100,105 @@ import org.bleconnect.app.transfer.TransferDirection
 import org.bleconnect.app.transfer.TransferProgress
 import org.bleconnect.app.transfer.TransferState
 
-private enum class NavDestination(
-    val title: String,
-    val subtitle: String,
-    val icon: ImageVector,
-) {
-    OVERVIEW("Overview", "Connection status, quick clipboard, and phone finder", BleConnectIcons.Overview),
-    COMMANDS("Commands", "Run PC shell commands or pin them to SmartHome controls", BleConnectIcons.Commands),
-    FILES("Files", "Send files to your PC or monitor active transfers", BleConnectIcons.Files),
-    DEVICES("Devices", "Select your paired Linux/Windows PC for RFCOMM sync", BleConnectIcons.Devices),
-    SETTINGS("Settings", "Permissions, seamless clipboard, and activity log", BleConnectIcons.Settings),
+private enum class NavDestination(val title: String) {
+    HOME("Home"),
+    COMMANDS("Commands"),
+    FILES("Files"),
+    SETTINGS("Settings"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BleConnectUi(graph: AppGraph) {
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    val connection by graph.appState.connection.collectAsState()
-    val lastError by graph.appState.lastError.collectAsState()
     val destinations = remember { NavDestination.entries }
-    val current = destinations[selectedTab]
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { destinations.size })
+    val scope = rememberCoroutineScope()
+    var showDeviceSheet by rememberSaveable { mutableStateOf(false) }
+    val connection by graph.appState.connection.collectAsState()
+    val peerName by graph.appState.peerName.collectAsState()
+    val lastError by graph.appState.lastError.collectAsState()
+    val current = destinations[pagerState.currentPage]
 
     BleConnectTheme {
         val ext = LocalExtendedColors.current
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.surface,
-            topBar = {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        titleContentColor = MaterialTheme.colorScheme.onSurface,
-                    ),
-                    title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            IconBadge(
-                                icon = BleConnectIcons.Bluetooth,
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                size = 34.dp,
-                            )
-                            Column {
-                                Text(
-                                    text = "BLEConnect",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = "RFCOMM v2",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    },
-                    actions = {
-                        val (bg, dot, fg) = connectionPillColors(connection, ext)
-                        Box(modifier = Modifier.padding(end = 12.dp)) {
-                            StatusPill(bg = bg, dot = dot, fg = fg, text = connection.display())
-                        }
-                    },
-                )
-            },
-            bottomBar = {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                ) {
-                    destinations.forEachIndexed { index, dest ->
-                        NavigationBarItem(
-                            selected = selectedTab == index,
-                            onClick = { selectedTab = index },
-                            icon = {
-                                Icon(
-                                    imageVector = dest.icon,
-                                    contentDescription = dest.title,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            },
-                            label = { Text(dest.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        )
-                    }
-                }
-            },
-        ) { padding ->
-            Column(
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding)
-                    .padding(horizontal = 16.dp),
+                    .background(MaterialTheme.colorScheme.surface),
             ) {
-                // Consistent M3 Page Header matching Desktop
-                Text(
-                    text = current.title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = current.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(12.dp))
-
-                lastError?.let { code ->
-                    ErrorBanner(
-                        message = code,
-                        onDismiss = { graph.appState.clearError() },
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding(),
+                ) {
+                    // Floating Top Glass Bar
+                    TopGlassBar(
+                        current = current,
+                        connection = connection,
+                        peerName = peerName,
+                        onOpenDevices = {
+                            graph.session.refreshBondedPeers()
+                            showDeviceSheet = true
+                        },
                     )
-                    Spacer(Modifier.height(12.dp))
+
+                    lastError?.let { code ->
+                        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                            ErrorBanner(
+                                message = code,
+                                onDismiss = { graph.appState.clearError() },
+                            )
+                        }
+                    }
+
+                    // Carousel Pager between tabs (supports both swipe & animated tab tap)
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        pageSpacing = 16.dp,
+                    ) { page ->
+                        when (destinations[page]) {
+                            NavDestination.HOME -> HomeBentoScreen(
+                                graph = graph,
+                                onOpenFiles = {
+                                    scope.launch { pagerState.animateScrollToPage(NavDestination.FILES.ordinal) }
+                                },
+                                onOpenCommands = {
+                                    scope.launch { pagerState.animateScrollToPage(NavDestination.COMMANDS.ordinal) }
+                                },
+                            )
+                            NavDestination.COMMANDS -> CommandsScreen(graph)
+                            NavDestination.FILES -> FilesScreen(graph)
+                            NavDestination.SETTINGS -> SettingsScreen(graph)
+                        }
+                    }
+
+                    // Floating 4-Tab Bottom Glass Dock
+                    BottomGlassDock(
+                        destinations = destinations,
+                        selectedIndex = pagerState.currentPage,
+                        onSelect = { idx ->
+                            scope.launch { pagerState.animateScrollToPage(idx) }
+                        },
+                    )
                 }
 
-                when (current) {
-                    NavDestination.OVERVIEW -> OverviewScreen(
-                        graph = graph,
-                        onOpenFiles = { selectedTab = NavDestination.FILES.ordinal },
-                    )
-                    NavDestination.COMMANDS -> CommandsScreen(graph)
-                    NavDestination.FILES -> FilesScreen(graph)
-                    NavDestination.DEVICES -> DevicesScreen(graph)
-                    NavDestination.SETTINGS -> SettingsScreen(graph)
+                if (showDeviceSheet) {
+                    ModalBottomSheet(
+                        onDismissRequest = { showDeviceSheet = false },
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ) {
+                        DevicesSheetContent(
+                            graph = graph,
+                            onClose = { showDeviceSheet = false },
+                        )
+                    }
                 }
             }
         }
@@ -225,18 +206,173 @@ fun BleConnectUi(graph: AppGraph) {
 }
 
 @Composable
-private fun OverviewScreen(graph: AppGraph, onOpenFiles: () -> Unit) {
+private fun TopGlassBar(
+    current: NavDestination,
+    connection: ConnectionStatus,
+    peerName: String?,
+    onOpenDevices: () -> Unit,
+) {
+    val ext = LocalExtendedColors.current
+    val (pillBg, pillDot, pillFg) = connectionPillColors(connection, ext)
+    val pillText = when (connection) {
+        ConnectionStatus.CONNECTED -> "${peerName ?: "PC"} ▾"
+        else -> "${connection.display()} ▾"
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, ext.glassBorder),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (current == NavDestination.HOME) {
+                IconBadge(
+                    icon = BleConnectIcons.Bluetooth,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    size = 34.dp,
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "BLEConnect",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Text(
+                    text = current.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 6.dp),
+                )
+            }
+
+            Surface(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onOpenDevices),
+                shape = RoundedCornerShape(16.dp),
+                color = pillBg,
+                border = BorderStroke(1.dp, pillDot.copy(alpha = 0.35f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(pillDot),
+                    )
+                    Text(
+                        text = pillText,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = pillFg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BottomGlassDock(
+    destinations: List<NavDestination>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+) {
+    val ext = LocalExtendedColors.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, ext.glassBorder),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            destinations.forEachIndexed { idx, dest ->
+                val selected = idx == selectedIndex
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp)
+                        .clip(RoundedCornerShape(23.dp))
+                        .then(
+                            if (selected) {
+                                Modifier
+                                    .background(ext.glassFillStrong)
+                                    .border(1.dp, ext.glassBorderStrong, RoundedCornerShape(23.dp))
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .clickable { onSelect(idx) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = dest.title,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.onSurface
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeBentoScreen(
+    graph: AppGraph,
+    onOpenFiles: () -> Unit,
+    onOpenCommands: () -> Unit,
+) {
     val connection by graph.appState.connection.collectAsState()
-    val peer by graph.appState.peerAddress.collectAsState()
-    val peerName by graph.appState.peerName.collectAsState()
-    val ready by graph.appState.sessionReady.collectAsState()
-    val serviceRunning by graph.appState.serviceRunning.collectAsState()
     val clipboardEnabled by graph.appState.clipboardEnabled.collectAsState()
+    val notificationsEnabled by graph.appState.notificationsEnabled.collectAsState()
+    val serviceRunning by graph.appState.serviceRunning.collectAsState()
     val outcome by graph.appState.clipboardOutcome.collectAsState()
     val transfer by graph.appState.transfer.collectAsState()
     val ringing by graph.appState.findPhoneRinging.collectAsState()
+    val commands by graph.appState.remoteCommands.collectAsState()
+    val entries by graph.appState.log.collectAsState()
     val context = LocalContext.current
     val ext = LocalExtendedColors.current
+    val isConnected = connection == ConnectionStatus.CONNECTED
+    val fmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
 
     Column(
         modifier = Modifier
@@ -244,151 +380,58 @@ private fun OverviewScreen(graph: AppGraph, onOpenFiles: () -> Unit) {
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // High-priority Find Phone ringing banner
+        // High-priority Find Phone ringing alert
         if (ringing) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                ),
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        IconBadge(
-                            icon = BleConnectIcons.Bell,
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError,
-                            size = 42.dp,
-                        )
-                        Column {
-                            Text(
-                                text = "Find phone is ringing",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                            )
-                            Text(
-                                text = "Triggered from your Linux PC",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
-                            )
-                        }
-                    }
-                    Button(
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { graph.session.stopFindPhone() },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError,
-                        ),
-                    ) {
-                        Text("Stop ringing")
-                    }
-                }
-            }
-        }
-
-        // Hero Connection Card
-        val isConnected = connection == ConnectionStatus.CONNECTED
-        val heroBorder = if (isConnected) {
-            BorderStroke(1.dp, ext.success.copy(alpha = 0.4f))
-        } else {
-            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-        }
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            ),
-            border = heroBorder,
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+            GlassCard(
+                fill = MaterialTheme.colorScheme.errorContainer,
+                border = MaterialTheme.colorScheme.error.copy(alpha = 0.45f),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     IconBadge(
-                        icon = BleConnectIcons.Bluetooth,
-                        containerColor = if (isConnected) ext.successContainer else MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = if (isConnected) ext.onSuccessContainer else MaterialTheme.colorScheme.onPrimaryContainer,
-                        size = 44.dp,
+                        icon = BleConnectIcons.Bell,
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                        size = 40.dp,
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = peerName ?: if (peer != null) "Paired PC" else "Waiting for PC",
+                            text = "Find phone is ringing",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
                         )
                         Text(
-                            text = if (peer != null) {
-                                "$peer · ${if (ready) "Session ready" else "Handshaking..."}"
-                            } else {
-                                if (serviceRunning) "Service running · scanning for paired PC" else "Background service is stopped"
-                            },
+                            text = "Triggered from your PC",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
                         )
                     }
                 }
-
-                Row(
+                Spacer(Modifier.height(12.dp))
+                Button(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    shape = RoundedCornerShape(22.dp),
+                    onClick = { graph.session.stopFindPhone() },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
                 ) {
-                    FilledTonalButton(
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            if (serviceRunning) BleConnectService.stop(context) else BleConnectService.start(context)
-                        },
-                    ) {
-                        Text(if (serviceRunning) "Stop service" else "Start service")
-                    }
-                    OutlinedButton(
-                        modifier = Modifier.weight(1f),
-                        enabled = isConnected,
-                        onClick = onOpenFiles,
-                    ) {
-                        Text("Send file")
-                    }
+                    Text("Stop ringing")
                 }
             }
         }
 
-        // Active transfer summary right on Overview
-        transfer?.takeIf { isTransferActive(it.state) }?.let { tx ->
-            ActiveTransferCard(
-                tx = tx,
-                onCancel = { graph.session.cancelTransfer() },
-            )
-        }
-
-        // Quick Clipboard Card
-        M3Card {
+        // Primary Hero Card: Clipboard Sync
+        GlassCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                IconBadge(
-                    icon = BleConnectIcons.Clipboard,
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                    size = 40.dp,
-                )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Clipboard sync",
@@ -397,9 +440,9 @@ private fun OverviewScreen(graph: AppGraph, onOpenFiles: () -> Unit) {
                     )
                     Text(
                         text = if (clipboardEnabled) {
-                            "Receive PC clipboard automatically"
+                            "Seamless auto-sync active"
                         } else {
-                            "Clipboard synchronization is paused"
+                            "Clipboard sync is paused"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -411,30 +454,253 @@ private fun OverviewScreen(graph: AppGraph, onOpenFiles: () -> Unit) {
                 )
             }
 
-            Spacer(Modifier.height(12.dp))
+            outcome?.let { last ->
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = ext.glassFill,
+                    border = BorderStroke(1.dp, ext.glassBorder),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Text(
+                            text = "LAST CLIPBOARD ACTION",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = last.display(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
 
+            Spacer(Modifier.height(12.dp))
             Button(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
+                shape = RoundedCornerShape(23.dp),
                 enabled = isConnected && clipboardEnabled,
                 onClick = {
                     val snapshot = graph.clipboard.readSnapshot()
                     graph.session.sendClipboard(snapshot?.text, snapshot?.sensitive ?: false)
                 },
             ) {
-                Text("Send phone clipboard to PC")
+                Text("Send current clipboard to PC", fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        // Bento 2x2 Quick Tiles Row 1: Send file + Notifications
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            BentoTile(
+                modifier = Modifier.weight(1f),
+                title = "Send file",
+                subtitle = "Pick from phone",
+                icon = BleConnectIcons.Upload,
+                fill = ext.glassTintBlue,
+                border = ext.glassTintBlueBorder,
+                accentColor = MaterialTheme.colorScheme.primary,
+                onClick = onOpenFiles,
+            )
+            BentoTile(
+                modifier = Modifier.weight(1f),
+                title = "Notifications",
+                subtitle = if (notificationsEnabled) "Forwarding On" else "Paused",
+                icon = BleConnectIcons.Bell,
+                fill = if (notificationsEnabled) ext.glassTintGreen else ext.glassFill,
+                border = if (notificationsEnabled) ext.glassTintGreenBorder else ext.glassBorder,
+                accentColor = if (notificationsEnabled) ext.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                onClick = { graph.session.setNotificationsEnabled(!notificationsEnabled) },
+            )
+        }
+
+        // Bento 2x2 Quick Tiles Row 2: First 2 synced PC commands (or Service + Commands)
+        val firstCmd = commands.getOrNull(0)
+        val secondCmd = commands.getOrNull(1)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (firstCmd != null) {
+                BentoTile(
+                    modifier = Modifier.weight(1f),
+                    title = firstCmd.name,
+                    subtitle = if (isConnected) "Quick PC command" else "PC offline",
+                    icon = BleConnectIcons.Commands,
+                    fill = ext.glassFill,
+                    border = ext.glassBorder,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    enabled = isConnected,
+                    onClick = { graph.session.runRemoteCommand(firstCmd.id) },
+                )
+            } else {
+                BentoTile(
+                    modifier = Modifier.weight(1f),
+                    title = if (serviceRunning) "Service On" else "Service Off",
+                    subtitle = if (serviceRunning) "Tap to stop" else "Tap to start",
+                    icon = BleConnectIcons.Bluetooth,
+                    fill = ext.glassFill,
+                    border = ext.glassBorder,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    onClick = {
+                        if (serviceRunning) BleConnectService.stop(context) else BleConnectService.start(context)
+                    },
+                )
             }
 
-            outcome?.let { last ->
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "Last action: ${last.display()}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            if (secondCmd != null) {
+                BentoTile(
+                    modifier = Modifier.weight(1f),
+                    title = secondCmd.name,
+                    subtitle = if (isConnected) "Quick PC command" else "PC offline",
+                    icon = BleConnectIcons.Commands,
+                    fill = ext.glassFill,
+                    border = ext.glassBorder,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    enabled = isConnected,
+                    onClick = { graph.session.runRemoteCommand(secondCmd.id) },
+                )
+            } else {
+                BentoTile(
+                    modifier = Modifier.weight(1f),
+                    title = "Commands",
+                    subtitle = "Open PC actions",
+                    icon = BleConnectIcons.Commands,
+                    fill = ext.glassFill,
+                    border = ext.glassBorder,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    onClick = onOpenCommands,
                 )
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        // Active transfer summary if running
+        transfer?.takeIf { isTransferActive(it.state) }?.let { tx ->
+            ActiveTransferCard(
+                tx = tx,
+                onCancel = { graph.session.cancelTransfer() },
+            )
+        }
+
+        // Recent Activity Glass Card
+        val latestLogs = remember(entries) { entries.asReversed().take(3) }
+        GlassCard {
+            Text(
+                text = "Recent activity",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 10.dp),
+                color = ext.glassBorder,
+            )
+            if (latestLogs.isEmpty()) {
+                Text(
+                    text = "No activity yet in this session.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                latestLogs.forEachIndexed { idx, entry ->
+                    if (idx > 0) Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = entry.message,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${entry.tag} · ${fmt.format(Date(entry.timeMs))}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
+    }
+}
+
+@Composable
+private fun BentoTile(
+    modifier: Modifier = Modifier,
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    fill: Color,
+    border: Color,
+    accentColor: Color,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val ext = LocalExtendedColors.current
+    Surface(
+        modifier = modifier
+            .height(98.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        shape = RoundedCornerShape(20.dp),
+        color = if (enabled) fill else fill.copy(alpha = 0.5f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, border),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (enabled) accentColor else accentColor.copy(alpha = 0.45f),
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (enabled) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -456,7 +722,7 @@ private fun CommandsScreen(graph: AppGraph) {
         lastResult?.let { res ->
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = if (res.ok) ext.successContainer else MaterialTheme.colorScheme.errorContainer,
             ) {
                 Row(
@@ -485,91 +751,95 @@ private fun CommandsScreen(graph: AppGraph) {
             }
         }
 
-        M3Card {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                IconBadge(
-                    icon = BleConnectIcons.Commands,
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    size = 40.dp,
-                )
-                Column {
-                    Text(
-                        text = "PC Commands",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "Configure commands on your PC. You can also pin them in Quick Settings → Device control.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+        GlassCard(fill = ext.glassTintBlue, border = ext.glassTintBlueBorder) {
+            Text(
+                text = "Synced PC shell commands",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "Tap Run or pin any command to Quick Settings (+ Tile)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
 
-            Spacer(Modifier.height(14.dp))
-
-            if (commands.isEmpty()) {
+        if (commands.isEmpty()) {
+            GlassCard {
                 Text(
                     text = "No commands synced yet. Connect to your PC running BLEConnect to receive your command list.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            } else {
-                commands.forEachIndexed { idx, cmd ->
-                    if (idx > 0) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 8.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                        )
-                    }
+            }
+        } else {
+            commands.forEachIndexed { idx, cmd ->
+                GlassCard {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = cmd.name,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = cmd.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = if (connected) "Ready on PC" else "Connect PC to run",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && idx < CommandTileHelper.MAX_SLOTS) {
                             OutlinedButton(
-                                onClick = {
-                                    CommandTileHelper.requestAddTile(context, idx, cmd)
-                                },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                onClick = { CommandTileHelper.requestAddTile(context, idx, cmd) },
+                                shape = RoundedCornerShape(18.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             ) {
-                                Text("+ Tile")
+                                Text("+ Tile", style = MaterialTheme.typography.labelMedium)
                             }
                         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                             OutlinedButton(
-                                onClick = {
-                                    BleConnectControlsService.requestAddCommand(context, cmd)
-                                },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                onClick = { BleConnectControlsService.requestAddCommand(context, cmd) },
+                                shape = RoundedCornerShape(18.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             ) {
-                                Text("Pin")
+                                Text("Pin", style = MaterialTheme.typography.labelMedium)
                             }
                         }
-                        FilledTonalButton(
+                        Button(
                             enabled = connected,
+                            shape = RoundedCornerShape(18.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                             onClick = { graph.session.runRemoteCommand(cmd.id) },
                         ) {
-                            Text("Run")
+                            Text("Run", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        GlassCard {
+            Text(
+                text = "Quick Settings & SmartHome",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Only commands allowlisted on your PC can execute. Pinned tiles stay bound by command ID across reorders.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+
+        Spacer(Modifier.height(4.dp))
     }
 }
 
@@ -597,37 +867,31 @@ private fun FilesScreen(graph: AppGraph) {
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        M3Card {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                IconBadge(
-                    icon = BleConnectIcons.Upload,
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    size = 40.dp,
-                )
-                Column {
-                    Text(
-                        text = "Send file to PC",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "Files received from PC are saved to Download/bleconnect",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+        GlassCard {
+            Text(
+                text = "Send a file to PC",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Any file up to 1 GB · saved to Download/bleconnect",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             Spacer(Modifier.height(14.dp))
             Button(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
+                shape = RoundedCornerShape(23.dp),
                 enabled = connection == ConnectionStatus.CONNECTED && !transferActive,
                 onClick = { picker.launch(arrayOf("*/*")) },
             ) {
-                Text(if (transferActive) "Transfer in progress..." else "Pick and send file")
+                Text(
+                    text = if (transferActive) "Transfer in progress..." else "Pick and send file",
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
 
@@ -637,7 +901,7 @@ private fun FilesScreen(graph: AppGraph) {
                 onCancel = { graph.session.cancelTransfer() },
             )
         } else {
-            M3Card {
+            GlassCard {
                 Text(
                     text = "Transfer status",
                     style = MaterialTheme.typography.titleSmall,
@@ -645,14 +909,14 @@ private fun FilesScreen(graph: AppGraph) {
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    text = "No transfers yet in this session. Pick a file above or send one from your Linux PC.",
+                    text = "No transfers yet in this session. Pick a file above or send one from your PC.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(4.dp))
     }
 }
 
@@ -671,21 +935,17 @@ private fun ActiveTransferCard(
     val ext = LocalExtendedColors.current
     val isActive = isTransferActive(tx.state)
     val progress = if (tx.total > 0) (tx.transferred.toFloat() / tx.total.toFloat()).coerceIn(0f, 1f) else 0f
-    val icon = if (tx.direction == TransferDirection.SEND) BleConnectIcons.Upload else BleConnectIcons.Download
     val dirLabel = if (tx.direction == TransferDirection.SEND) "Sending to PC" else "Receiving from PC"
 
-    M3Card {
+    GlassCard(
+        fill = if (isActive) ext.glassTintBlue else ext.glassFill,
+        border = if (isActive) ext.glassTintBlueBorder else ext.glassBorder,
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            IconBadge(
-                icon = icon,
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                size = 40.dp,
-            )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = tx.name,
@@ -700,13 +960,23 @@ private fun ActiveTransferCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            val (bg, dot, fg, label) = when (tx.state) {
-                TransferState.COMPLETED -> Quad(ext.successContainer, ext.success, ext.onSuccessContainer, "Done")
-                TransferState.FAILED -> Quad(MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onErrorContainer, "Failed")
-                TransferState.CANCELLED -> Quad(MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.outline, MaterialTheme.colorScheme.onSecondaryContainer, "Canceled")
-                else -> Quad(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimaryContainer, "Active")
+            if (isActive) {
+                OutlinedButton(
+                    onClick = onCancel,
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Text("Cancel", style = MaterialTheme.typography.labelMedium)
+                }
+            } else {
+                val (bg, dot, fg, label) = when (tx.state) {
+                    TransferState.COMPLETED -> Quad(ext.successContainer, ext.success, ext.onSuccessContainer, "Done")
+                    TransferState.FAILED -> Quad(MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.onErrorContainer, "Failed")
+                    TransferState.CANCELLED -> Quad(MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.outline, MaterialTheme.colorScheme.onSecondaryContainer, "Canceled")
+                    else -> Quad(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimaryContainer, "Active")
+                }
+                StatusPill(bg = bg, dot = dot, fg = fg, text = label)
             }
-            StatusPill(bg = bg, dot = dot, fg = fg, text = label)
         }
 
         Spacer(Modifier.height(12.dp))
@@ -717,144 +987,136 @@ private fun ActiveTransferCard(
                 .height(8.dp)
                 .clip(RoundedCornerShape(4.dp)),
             strokeCap = StrokeCap.Round,
-            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            trackColor = ext.glassFillStrong,
         )
-
-        if (isActive) {
-            Spacer(Modifier.height(12.dp))
-            OutlinedButton(
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onCancel,
-            ) {
-                Text("Cancel transfer")
-            }
-        }
     }
 }
 
 @Composable
-private fun DevicesScreen(graph: AppGraph) {
+private fun DevicesSheetContent(
+    graph: AppGraph,
+    onClose: () -> Unit,
+) {
     val bondedPeers by graph.appState.bondedPeers.collectAsState()
     val selectedPeer by graph.appState.selectedPeerAddress.collectAsState()
     val activePeer by graph.appState.peerAddress.collectAsState()
     val connection by graph.appState.connection.collectAsState()
+    val serviceRunning by graph.appState.serviceRunning.collectAsState()
+    val context = LocalContext.current
     val ext = LocalExtendedColors.current
 
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        M3Card {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                IconBadge(
-                    icon = BleConnectIcons.Devices,
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    size = 40.dp,
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Paired Linux PCs",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = "Tap a device to set it as the RFCOMM target",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                IconButton(onClick = { graph.session.refreshBondedPeers() }) {
-                    Icon(
-                        imageVector = BleConnectIcons.Refresh,
-                        contentDescription = "Refresh paired devices",
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            if (bondedPeers.isEmpty()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "No paired Bluetooth devices found. Pair your Linux PC in Android Bluetooth settings first, then tap refresh.",
+                    text = "Paired PCs",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Tap a device to set it as the RFCOMM target",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            } else {
-                bondedPeers.forEachIndexed { index, dev ->
-                    if (index > 0) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 6.dp),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                        )
-                    }
-                    val isSelected = dev.address.equals(selectedPeer, ignoreCase = true)
-                    val isConnected = connection == ConnectionStatus.CONNECTED &&
-                        dev.address.equals(activePeer, ignoreCase = true)
+            }
+            IconButton(onClick = { graph.session.refreshBondedPeers() }) {
+                Icon(
+                    imageVector = BleConnectIcons.Refresh,
+                    contentDescription = "Refresh paired devices",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
 
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable {
-                                graph.session.selectPeer(dev.address)
-                                graph.session.disconnectCurrent()
-                            },
-                        color = if (isSelected) {
-                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-                        } else {
-                            Color.Transparent
+        if (bondedPeers.isEmpty()) {
+            Text(
+                text = "No paired Bluetooth devices found. Pair your PC in Android Bluetooth settings first, then tap refresh.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            bondedPeers.forEach { dev ->
+                val isSelected = dev.address.equals(selectedPeer, ignoreCase = true)
+                val isConnected = connection == ConnectionStatus.CONNECTED &&
+                    dev.address.equals(activePeer, ignoreCase = true)
+
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable {
+                            graph.session.selectPeer(dev.address)
+                            graph.session.disconnectCurrent()
+                            onClose()
                         },
-                        shape = RoundedCornerShape(14.dp),
+                    color = if (isSelected) ext.glassTintBlue else ext.glassFill,
+                    border = BorderStroke(1.dp, if (isSelected) ext.glassTintBlueBorder else ext.glassBorder),
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = dev.name,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = dev.address,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            if (isConnected) {
-                                StatusPill(
-                                    bg = ext.successContainer,
-                                    dot = ext.success,
-                                    fg = ext.onSuccessContainer,
-                                    text = "Connected",
-                                )
-                            } else if (isSelected) {
-                                Icon(
-                                    imageVector = BleConnectIcons.Check,
-                                    contentDescription = "Selected target",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = dev.name,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = dev.address,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (isConnected) {
+                            StatusPill(
+                                bg = ext.successContainer,
+                                dot = ext.success,
+                                fg = ext.onSuccessContainer,
+                                text = "Connected",
+                            )
+                        } else if (isSelected) {
+                            Icon(
+                                imageVector = BleConnectIcons.Check,
+                                contentDescription = "Selected target",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
                         }
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        HorizontalDivider(color = ext.glassBorder)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            FilledTonalButton(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(20.dp),
+                onClick = {
+                    if (serviceRunning) BleConnectService.stop(context) else BleConnectService.start(context)
+                },
+            ) {
+                Text(if (serviceRunning) "Stop background service" else "Start background service")
+            }
+        }
     }
 }
 
@@ -865,6 +1127,7 @@ private fun SettingsScreen(graph: AppGraph) {
     val notificationsEnabled by graph.appState.notificationsEnabled.collectAsState()
     val mutedPackages by graph.appState.mutedNotificationPackages.collectAsState()
     var showAppFilterDialog by rememberSaveable { mutableStateOf(false) }
+    var showFullLog by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val ext = LocalExtendedColors.current
@@ -904,73 +1167,32 @@ private fun SettingsScreen(graph: AppGraph) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
-        contentPadding = PaddingValues(bottom = 16.dp),
+        contentPadding = PaddingValues(bottom = 12.dp),
     ) {
+        // Consolidated Permissions & Seamless Sync Glass Card
         item {
-            M3Card {
+            GlassCard {
                 Text(
-                    text = "Permissions",
+                    text = "Permissions & Seamless sync",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = ext.glassBorder)
                 PermissionRow("Bluetooth Connect", btGranted, ext)
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 8.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = ext.glassBorder)
                 PermissionRow("Notifications", notifGranted, ext)
-            }
-        }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = ext.glassBorder)
+                PermissionRow("Notification Access", notifAccessGranted, ext)
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = ext.glassBorder)
+                PermissionRow("Seamless Clipboard (ADB)", readLogsGranted, ext)
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = ext.glassBorder)
+                PermissionRow("Background Overlay", overlayGranted, ext)
 
-        item {
-            M3Card {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Forward notifications to PC",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = if (notifAccessGranted && notificationsEnabled) {
-                                "Active — new phone notifications appear on your PC"
-                            } else if (!notifAccessGranted) {
-                                "Grant Notification access so BLEConnect can mirror alerts to PC"
-                            } else {
-                                "Paused — toggle on to resume forwarding"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    Switch(
-                        checked = notificationsEnabled,
-                        onCheckedChange = { graph.session.setNotificationsEnabled(it) },
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                PermissionRow("Notification access", notifAccessGranted, ext)
-                Spacer(Modifier.height(10.dp))
-                FilledTonalButton(
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = { showAppFilterDialog = true },
-                ) {
-                    val label = if (mutedPackages.isEmpty()) {
-                        "Filter apps (all allowed)"
-                    } else {
-                        "Filter apps (${mutedPackages.size} muted)"
-                    }
-                    Text(label)
-                }
                 if (!notifAccessGranted) {
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
                     OutlinedButton(
                         modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
                         onClick = {
                             val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -980,38 +1202,13 @@ private fun SettingsScreen(graph: AppGraph) {
                         Text("Open Notification access settings")
                     }
                 }
-            }
-        }
 
-        item {
-            M3Card {
-                Text(
-                    text = "Seamless clipboard (Phone → PC)",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = if (readLogsGranted && overlayGranted) {
-                        "Active — copying text in any app syncs to PC automatically"
-                    } else {
-                        "Grant both permissions once via ADB for automatic background sync"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(10.dp))
-                PermissionRow("Read device logs (READ_LOGS)", readLogsGranted, ext)
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 8.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                )
-                PermissionRow("Appear on top (Overlay)", overlayGranted, ext)
                 if (!readLogsGranted || !overlayGranted) {
                     Spacer(Modifier.height(10.dp))
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        color = ext.glassFillStrong,
                     ) {
                         Text(
                             text = "adb shell pm grant ${context.packageName} android.permission.READ_LOGS\n" +
@@ -1026,6 +1223,7 @@ private fun SettingsScreen(graph: AppGraph) {
                         Spacer(Modifier.height(8.dp))
                         OutlinedButton(
                             modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(18.dp),
                             onClick = {
                                 val intent = Intent(
                                     Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -1041,33 +1239,84 @@ private fun SettingsScreen(graph: AppGraph) {
             }
         }
 
+        // Notifications & App Filter Glass Card
         item {
-            M3Card {
+            GlassCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    IconBadge(
-                        icon = BleConnectIcons.Bell,
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        size = 40.dp,
-                    )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Find phone",
-                            style = MaterialTheme.typography.titleMedium,
+                            text = "Forward notifications to PC",
+                            style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = if (ringing) "Ringing now" else "Ready · trigger from Linux PC",
+                            text = "Auto-skips apps open on PC",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    FilledTonalButton(
+                    Switch(
+                        checked = notificationsEnabled,
+                        onCheckedChange = { graph.session.setNotificationsEnabled(it) },
+                    )
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = ext.glassBorder)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { showAppFilterDialog = true }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Filter apps",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Medium,
+                        )
+                        Text(
+                            text = "Choose apps to mute on PC",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        text = if (mutedPackages.isEmpty()) "All allowed ›" else "${mutedPackages.size} muted ›",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+
+        // Find Phone Glass Card
+        item {
+            GlassCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Find phone",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (ringing) "Ringing built-in speaker" else "Ready · rings built-in speaker",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(
                         enabled = ringing,
+                        shape = RoundedCornerShape(18.dp),
                         onClick = { graph.session.stopFindPhone() },
                     ) {
                         Text("Stop")
@@ -1076,35 +1325,52 @@ private fun SettingsScreen(graph: AppGraph) {
             }
         }
 
+        // Activity Log Card (expandable)
         item {
-            Text(
-                text = "Activity log",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp, start = 4.dp),
-            )
-        }
-
-        if (entries.isEmpty()) {
-            item {
-                M3Card {
+            val lastEntry = recentEntries.firstOrNull()
+            GlassCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { showFullLog = !showFullLog },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Activity log",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = lastEntry?.let {
+                                "Last: ${it.message} · ${fmt.format(Date(it.timeMs))}"
+                            } ?: "No events recorded yet",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Text(
-                        text = "No events recorded yet.",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = if (showFullLog) "▾" else "›",
+                        style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-        } else {
+        }
+
+        if (showFullLog && recentEntries.isNotEmpty()) {
             items(
                 items = recentEntries,
                 key = { entry -> "${entry.timeMs}-${entry.tag}-${entry.message.hashCode()}" },
             ) { entry ->
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    color = ext.glassFill,
+                    border = BorderStroke(1.dp, ext.glassBorder),
                 ) {
                     Text(
                         text = "${fmt.format(Date(entry.timeMs))} [${entry.tag}] ${entry.message}",
@@ -1250,16 +1516,24 @@ private fun PermissionRow(label: String, granted: Boolean, ext: BleConnectExtend
 }
 
 @Composable
-private fun M3Card(content: @Composable () -> Unit) {
-    Card(
+private fun GlassCard(
+    fill: Color? = null,
+    border: Color? = null,
+    content: @Composable () -> Unit,
+) {
+    val ext = LocalExtendedColors.current
+    Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        ),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        color = fill ?: ext.glassFill,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(1.dp, border ?: ext.glassBorder),
     ) {
-        Column(modifier = Modifier.padding(18.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+        ) {
             content()
         }
     }
@@ -1270,7 +1544,7 @@ private fun IconBadge(
     icon: ImageVector,
     containerColor: Color,
     contentColor: Color,
-    size: androidx.compose.ui.unit.Dp,
+    size: Dp,
 ) {
     Box(
         modifier = Modifier
@@ -1298,21 +1572,22 @@ private fun StatusPill(
     Surface(
         color = bg,
         shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, dot.copy(alpha = 0.3f)),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(8.dp)
+                    .size(7.dp)
                     .clip(CircleShape)
                     .background(dot),
             )
             Text(
                 text = text,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = fg,
             )
@@ -1325,7 +1600,7 @@ private fun ErrorBanner(message: String, onDismiss: () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.errorContainer,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
     ) {
         Row(
             modifier = Modifier.padding(start = 14.dp, top = 6.dp, bottom = 6.dp, end = 6.dp),
@@ -1366,9 +1641,9 @@ private fun connectionPillColors(
         MaterialTheme.colorScheme.onErrorContainer,
     )
     else -> TripleColor(
-        MaterialTheme.colorScheme.secondaryContainer,
+        ext.glassFillStrong,
         MaterialTheme.colorScheme.primary,
-        MaterialTheme.colorScheme.onSecondaryContainer,
+        MaterialTheme.colorScheme.onSurface,
     )
 }
 

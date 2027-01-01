@@ -9,12 +9,16 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use bleconnect_core::ports::{
     ConnectionState, FileSource, PortError, TransferDirection, TransferPhase, TransferProgress,
 };
 use bleconnect_core::presentation::{AppController, AppSnapshot};
-use eframe::egui::{self, Align2, Color32, Frame, Margin, Order, RichText, Rounding, Sense, Stroke};
+use eframe::egui::{
+    self, pos2, vec2, Align2, Color32, Frame, Margin, Mesh, Order, Rect, RichText, Rounding, Sense,
+    Shape, Stroke,
+};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 
@@ -42,6 +46,15 @@ enum NavTab {
 }
 
 impl NavTab {
+    fn index(self) -> usize {
+        match self {
+            NavTab::Home => 0,
+            NavTab::Files => 1,
+            NavTab::Commands => 2,
+            NavTab::Settings => 3,
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             NavTab::Home => "Home",
@@ -59,6 +72,8 @@ pub struct BleConnectWindow {
     focus_rx: watch::Receiver<u64>,
     fs_helper: Arc<dyn DesktopFileHelper>,
     tab: NavTab,
+    tab_anim_start: Option<Instant>,
+    tab_anim_dir: f32,
     device_popover_open: bool,
     download_dir_draft: String,
     clipboard_draft: String,
@@ -97,6 +112,8 @@ impl BleConnectWindow {
             focus_rx,
             fs_helper,
             tab: NavTab::Home,
+            tab_anim_start: None,
+            tab_anim_dir: 1.0,
             device_popover_open: false,
             download_dir_draft,
             clipboard_draft: String::new(),
@@ -114,6 +131,19 @@ impl BleConnectWindow {
             #[cfg(target_os = "linux")]
             wl_surface,
         }
+    }
+
+    fn switch_tab(&mut self, next: NavTab) {
+        if self.tab != next {
+            self.tab_anim_dir = if next.index() > self.tab.index() {
+                1.0
+            } else {
+                -1.0
+            };
+            self.tab_anim_start = Some(Instant::now());
+            self.tab = next;
+        }
+        self.device_popover_open = false;
     }
 
     fn trigger_send_clipboard(&mut self) {
@@ -157,10 +187,8 @@ impl BleConnectWindow {
     }
 
     fn render_top_glass_bar(&mut self, ui: &mut egui::Ui, p: &M3Palette, snap: &AppSnapshot) {
-        Frame::none()
-            .fill(p.glass_fill)
-            .stroke(Stroke::new(1.0_f32, p.glass_border))
-            .rounding(Rounding::same(28.0))
+        let bg_slot = ui.painter().add(Shape::Noop);
+        let inner = Frame::none()
             .inner_margin(Margin::symmetric(14.0, 9.0))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -184,9 +212,9 @@ impl BleConnectWindow {
 
                     // Center-left: 4-tab segmented pill bar
                     let seg_bg = if p.dark {
-                        Color32::from_rgba_unmultiplied(12, 16, 24, 150)
+                        Color32::from_rgba_unmultiplied(10, 14, 22, 165)
                     } else {
-                        Color32::from_rgba_unmultiplied(226, 233, 248, 170)
+                        Color32::from_rgba_unmultiplied(226, 233, 248, 175)
                     };
                     Frame::none()
                         .fill(seg_bg)
@@ -204,8 +232,7 @@ impl BleConnectWindow {
                                 ] {
                                     if glass_tab_pill(ui, p, tab.title(), self.tab == tab).clicked()
                                     {
-                                        self.tab = tab;
-                                        self.device_popover_open = false;
+                                        self.switch_tab(tab);
                                     }
                                 }
                             });
@@ -233,6 +260,54 @@ impl BleConnectWindow {
                     });
                 });
             });
+        let rect = inner.response.rect;
+        let mut shapes = Vec::with_capacity(5);
+        let shadow_color = if p.dark {
+            Color32::from_rgba_unmultiplied(0, 0, 0, 82)
+        } else {
+            Color32::from_rgba_unmultiplied(22, 38, 72, 26)
+        };
+        shapes.push(Shape::rect_filled(
+            rect.translate(vec2(0.0, 5.0)).expand(1.5),
+            Rounding::same(29.5),
+            shadow_color,
+        ));
+        shapes.push(Shape::rect_filled(rect, Rounding::same(28.0), p.glass_fill));
+        let sheen_top = if p.dark {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 130)
+        };
+        let sheen_rect = Rect::from_min_size(
+            pos2(rect.left() + 14.0, rect.top() + 1.0),
+            vec2((rect.width() - 28.0).max(0.0), rect.height() * 0.45),
+        );
+        let mut mesh = Mesh::default();
+        mesh.colored_vertex(sheen_rect.left_top(), sheen_top);
+        mesh.colored_vertex(sheen_rect.right_top(), sheen_top.linear_multiply(0.6));
+        mesh.colored_vertex(sheen_rect.right_bottom(), Color32::TRANSPARENT);
+        mesh.colored_vertex(sheen_rect.left_bottom(), Color32::TRANSPARENT);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        shapes.push(Shape::mesh(mesh));
+        shapes.push(Shape::rect_stroke(
+            rect,
+            Rounding::same(28.0),
+            Stroke::new(1.0_f32, p.glass_border),
+        ));
+        let highlight = if p.dark {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 86)
+        } else {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 220)
+        };
+        shapes.push(Shape::line_segment(
+            [
+                pos2(rect.left() + 26.0, rect.top() + 1.0),
+                pos2(rect.right() - 26.0, rect.top() + 1.0),
+            ],
+            Stroke::new(1.0_f32, highlight),
+        ));
+        ui.painter().set(bg_slot, Shape::Vec(shapes));
     }
 
     fn render_device_popover(&mut self, ctx: &egui::Context, p: &M3Palette, snap: &AppSnapshot) {
@@ -454,7 +529,7 @@ impl BleConnectWindow {
     }
 
     fn render_active_transfer_card(&self, ui: &mut egui::Ui, p: &M3Palette, tx: &TransferProgress) {
-        m3_tinted_card(ui, p.glass_tint_blue, p.glass_tint_blue_border, |ui| {
+        m3_tinted_card(ui, p.glass_tint_blue, p.glass_tint_blue_border, p.dark, |ui| {
             let (dir_label, icon) = match tx.direction {
                 TransferDirection::Send => ("Sending file", M3Icon::Upload),
                 TransferDirection::Receive => ("Receiving file", M3Icon::Download),
@@ -640,7 +715,7 @@ impl BleConnectWindow {
                     )
                     .clicked()
                     {
-                        self.tab = NavTab::Files;
+                        self.switch_tab(NavTab::Files);
                     }
 
                     // Tile 4: Notifications toggle
@@ -691,7 +766,7 @@ impl BleConnectWindow {
                 ui.label(RichText::new("Recent transfers").strong().size(15.5));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if m3_outlined_button(ui, p, "Open Files", true).clicked() {
-                        self.tab = NavTab::Files;
+                        self.switch_tab(NavTab::Files);
                     }
                 });
             });
@@ -1324,8 +1399,7 @@ impl eframe::App for BleConnectWindow {
         });
         if let Some(first) = dropped.into_iter().next() {
             self.file_path_draft = first.display().to_string();
-            self.tab = NavTab::Files;
-            self.device_popover_open = false;
+            self.switch_tab(NavTab::Files);
             self.controller
                 .set_status(Some(format!("Selected file: {}", first.display())));
         }
@@ -1367,7 +1441,27 @@ impl eframe::App for BleConnectWindow {
                     ui.add_space(12.0);
                 }
 
-                egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
+                // Carousel slide + fade transition between tabs (240ms cubic ease-out)
+                let (slide_x, opacity) = if let Some(start) = self.tab_anim_start {
+                    let t = (start.elapsed().as_secs_f32() / 0.24).clamp(0.0, 1.0);
+                    if t < 1.0 {
+                        ctx.request_repaint();
+                        let ease = 1.0 - (1.0 - t).powi(3);
+                        (self.tab_anim_dir * (1.0 - ease) * 96.0, 0.2 + 0.8 * ease)
+                    } else {
+                        self.tab_anim_start = None;
+                        (0.0, 1.0)
+                    }
+                } else {
+                    (0.0, 1.0)
+                };
+
+                let clip_rect = ui.available_rect_before_wrap();
+                let shifted_rect = clip_rect.translate(vec2(slide_x, 0.0));
+                let mut child_ui = ui.child_ui(shifted_rect, *ui.layout(), None);
+                child_ui.set_clip_rect(clip_rect);
+                child_ui.set_opacity(opacity);
+                egui::ScrollArea::vertical().show(&mut child_ui, |ui| match self.tab {
                     NavTab::Home => self.render_home_bento(ui, &palette, &snap),
                     NavTab::Files => self.render_files(ui, &palette, &snap),
                     NavTab::Commands => self.render_commands(ui, &palette, &snap),

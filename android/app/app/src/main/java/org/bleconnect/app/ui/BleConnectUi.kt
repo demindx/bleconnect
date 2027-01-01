@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +44,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -51,6 +54,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -58,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,6 +88,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.bleconnect.app.AppGraph
 import org.bleconnect.app.data.SafFiles
@@ -107,108 +113,119 @@ private enum class NavDestination(val title: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BleConnectUi(graph: AppGraph) {
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    val destinations = remember { NavDestination.entries }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { destinations.size })
+    val scope = rememberCoroutineScope()
     var showDeviceSheet by rememberSaveable { mutableStateOf(false) }
     val connection by graph.appState.connection.collectAsState()
     val peerName by graph.appState.peerName.collectAsState()
     val lastError by graph.appState.lastError.collectAsState()
-    val destinations = remember { NavDestination.entries }
-    val current = destinations[selectedTab]
+    val current = destinations[pagerState.currentPage]
 
     BleConnectTheme {
         val ext = LocalExtendedColors.current
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(ext.canvasTop, ext.canvasBottom),
-                    ),
-                )
-                .drawBehind {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(ext.glowPrimary, Color.Transparent),
-                            center = Offset(size.width * 0.15f, size.height * 0.08f),
-                            radius = size.width * 0.72f,
-                        ),
-                        radius = size.width * 0.72f,
-                        center = Offset(size.width * 0.15f, size.height * 0.08f),
-                    )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(ext.glowAccent, Color.Transparent),
-                            center = Offset(size.width * 0.88f, size.height * 0.72f),
-                            radius = size.width * 0.65f,
-                        ),
-                        radius = size.width * 0.65f,
-                        center = Offset(size.width * 0.88f, size.height * 0.72f),
-                    )
-                },
-        ) {
-            Column(
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding(),
-            ) {
-                // Floating Top Glass Bar
-                TopGlassBar(
-                    current = current,
-                    connection = connection,
-                    peerName = peerName,
-                    onOpenDevices = {
-                        graph.session.refreshBondedPeers()
-                        showDeviceSheet = true
-                    },
-                )
-
-                lastError?.let { code ->
-                    Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                        ErrorBanner(
-                            message = code,
-                            onDismiss = { graph.appState.clearError() },
-                        )
-                    }
-                }
-
-                // Active screen content
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp),
-                ) {
-                    when (current) {
-                        NavDestination.HOME -> HomeBentoScreen(
-                            graph = graph,
-                            onOpenFiles = { selectedTab = NavDestination.FILES.ordinal },
-                            onOpenCommands = { selectedTab = NavDestination.COMMANDS.ordinal },
-                        )
-                        NavDestination.COMMANDS -> CommandsScreen(graph)
-                        NavDestination.FILES -> FilesScreen(graph)
-                        NavDestination.SETTINGS -> SettingsScreen(graph)
-                    }
-                }
-
-                // Floating 4-Tab Bottom Glass Dock
-                BottomGlassDock(
-                    destinations = destinations,
-                    selectedIndex = selectedTab,
-                    onSelect = { selectedTab = it },
-                )
-            }
-
-            if (showDeviceSheet) {
-                ModalBottomSheet(
-                    onDismissRequest = { showDeviceSheet = false },
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                ) {
-                    DevicesSheetContent(
-                        graph = graph,
-                        onClose = { showDeviceSheet = false },
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(ext.canvasTop, ext.canvasBottom),
+                        ),
                     )
+                    .drawBehind {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(ext.glowPrimary, Color.Transparent),
+                                center = Offset(size.width * 0.15f, size.height * 0.08f),
+                                radius = size.width * 0.78f,
+                            ),
+                            radius = size.width * 0.78f,
+                            center = Offset(size.width * 0.15f, size.height * 0.08f),
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(ext.glowAccent, Color.Transparent),
+                                center = Offset(size.width * 0.88f, size.height * 0.72f),
+                                radius = size.width * 0.70f,
+                            ),
+                            radius = size.width * 0.70f,
+                            center = Offset(size.width * 0.88f, size.height * 0.72f),
+                        )
+                    },
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding(),
+                ) {
+                    // Floating Top Glass Bar
+                    TopGlassBar(
+                        current = current,
+                        connection = connection,
+                        peerName = peerName,
+                        onOpenDevices = {
+                            graph.session.refreshBondedPeers()
+                            showDeviceSheet = true
+                        },
+                    )
+
+                    lastError?.let { code ->
+                        Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                            ErrorBanner(
+                                message = code,
+                                onDismiss = { graph.appState.clearError() },
+                            )
+                        }
+                    }
+
+                    // Carousel Pager between tabs (supports both swipe & animated tab tap)
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        pageSpacing = 16.dp,
+                    ) { page ->
+                        when (destinations[page]) {
+                            NavDestination.HOME -> HomeBentoScreen(
+                                graph = graph,
+                                onOpenFiles = {
+                                    scope.launch { pagerState.animateScrollToPage(NavDestination.FILES.ordinal) }
+                                },
+                                onOpenCommands = {
+                                    scope.launch { pagerState.animateScrollToPage(NavDestination.COMMANDS.ordinal) }
+                                },
+                            )
+                            NavDestination.COMMANDS -> CommandsScreen(graph)
+                            NavDestination.FILES -> FilesScreen(graph)
+                            NavDestination.SETTINGS -> SettingsScreen(graph)
+                        }
+                    }
+
+                    // Floating 4-Tab Bottom Glass Dock
+                    BottomGlassDock(
+                        destinations = destinations,
+                        selectedIndex = pagerState.currentPage,
+                        onSelect = { idx ->
+                            scope.launch { pagerState.animateScrollToPage(idx) }
+                        },
+                    )
+                }
+
+                if (showDeviceSheet) {
+                    ModalBottomSheet(
+                        onDismissRequest = { showDeviceSheet = false },
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                    ) {
+                        DevicesSheetContent(
+                            graph = graph,
+                            onClose = { showDeviceSheet = false },
+                        )
+                    }
                 }
             }
         }
@@ -235,7 +252,16 @@ private fun TopGlassBar(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         shape = RoundedCornerShape(26.dp),
         color = ext.glassFill,
-        border = BorderStroke(1.dp, ext.glassBorder),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(
+            1.dp,
+            Brush.verticalGradient(
+                listOf(
+                    if (ext.isDark) Color.White.copy(alpha = 0.28f) else ext.glassBorderStrong,
+                    if (ext.isDark) Color.White.copy(alpha = 0.06f) else ext.glassBorder,
+                ),
+            ),
+        ),
     ) {
         Row(
             modifier = Modifier
@@ -316,7 +342,16 @@ private fun BottomGlassDock(
             .padding(horizontal = 16.dp, vertical = 10.dp),
         shape = RoundedCornerShape(31.dp),
         color = ext.glassFillStrong,
-        border = BorderStroke(1.dp, ext.glassBorder),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = BorderStroke(
+            1.dp,
+            Brush.verticalGradient(
+                listOf(
+                    if (ext.isDark) Color.White.copy(alpha = 0.28f) else ext.glassBorderStrong,
+                    if (ext.isDark) Color.White.copy(alpha = 0.06f) else ext.glassBorder,
+                ),
+            ),
+        ),
     ) {
         Row(
             modifier = Modifier
@@ -657,6 +692,7 @@ private fun BentoTile(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
+    val ext = LocalExtendedColors.current
     Surface(
         modifier = modifier
             .height(98.dp)
@@ -664,11 +700,20 @@ private fun BentoTile(
             .clickable(enabled = enabled, onClick = onClick),
         shape = RoundedCornerShape(22.dp),
         color = if (enabled) fill else fill.copy(alpha = 0.5f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
         border = BorderStroke(1.dp, border),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (ext.isDark) 0.08f else 0.35f),
+                            Color.Transparent,
+                        ),
+                    ),
+                )
                 .padding(14.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -1528,13 +1573,39 @@ private fun GlassCard(
     content: @Composable () -> Unit,
 ) {
     val ext = LocalExtendedColors.current
+    val rimBorder = if (border != null) {
+        BorderStroke(1.dp, border)
+    } else {
+        BorderStroke(
+            1.dp,
+            Brush.verticalGradient(
+                listOf(
+                    if (ext.isDark) Color.White.copy(alpha = 0.26f) else ext.glassBorderStrong,
+                    if (ext.isDark) Color.White.copy(alpha = 0.06f) else ext.glassBorder,
+                ),
+            ),
+        )
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
         color = fill ?: ext.glassFill,
-        border = BorderStroke(1.dp, border ?: ext.glassBorder),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = rimBorder,
     ) {
-        Column(modifier = Modifier.padding(18.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (ext.isDark) 0.07f else 0.32f),
+                            Color.Transparent,
+                        ),
+                    ),
+                )
+                .padding(18.dp),
+        ) {
             content()
         }
     }
